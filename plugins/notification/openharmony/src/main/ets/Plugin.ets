@@ -356,7 +356,10 @@ export class NotificationPlugin extends Plugin {
     // (NotificationContent.picture, notificationContent.d.ts :502). The
     // picture layout replaces the basic/long-text/multiline layout and the
     // picture shows when the notification is expanded; only the first
-    // attachment applies. If none decodes the original content is kept.
+    // attachment that DECODES applies — entries that fail to decode or
+    // exceed the pixel budget are skipped (the loop continues to the next
+    // candidate), and after a success the later ones are ignored. If none
+    // decodes the original content is kept.
     if (args.attachments != null && args.attachments.length > 0) {
       const picture = await this.buildPictureContent(args);
       if (picture != null) {

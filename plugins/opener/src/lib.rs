@@ -79,7 +79,11 @@ impl<R: Runtime> Opener<R> {
 
     /// OHOS: async — routed through the openharmony-ability bridge.
     #[cfg(target_env = "ohos")]
-    pub async fn open_url(&self, url: impl Into<String>, with: Option<impl Into<String>>) -> Result<()> {
+    pub async fn open_url(
+        &self,
+        url: impl Into<String>,
+        with: Option<impl Into<String>>,
+    ) -> Result<()> {
         crate::open::open_url(url.into(), with.map(Into::into)).await
     }
 

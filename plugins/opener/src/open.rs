@@ -4,9 +4,9 @@
 
 //! Types and functions related to shell.
 
-use std::path::Path;
 #[cfg(not(target_env = "ohos"))]
 use std::ffi::OsStr;
+use std::path::Path;
 
 #[cfg(not(target_env = "ohos"))]
 pub(crate) fn open<P: AsRef<OsStr>, S: AsRef<str>>(path: P, with: Option<S>) -> crate::Result<()> {
@@ -86,13 +86,16 @@ pub fn open_path<P: AsRef<Path>, S: AsRef<str>>(path: P, with: Option<S>) -> cra
 /// openharmony-ability bridge. 'open with' (with-program) is unsupported on
 /// OHOS — system default only.
 #[cfg(target_env = "ohos")]
-pub async fn open_path<P: AsRef<Path>, S: AsRef<str>>(path: P, with: Option<S>) -> crate::Result<()> {
+pub async fn open_path<P: AsRef<Path>, S: AsRef<str>>(
+    path: P,
+    with: Option<S>,
+) -> crate::Result<()> {
     use openharmony_ability_plugin_url::UrlExt;
 
     let _ = with; // 'open with' unsupported on OHOS
-    // Canonicalize so relative paths (and any symlink/sandbox redirect) resolve
-    // to an absolute file:// URI — url::Url::from_file_path rejects relative
-    // paths. Matches the reveal_item_in_dir OHOS branch behavior.
+                  // Canonicalize so relative paths (and any symlink/sandbox redirect) resolve
+                  // to an absolute file:// URI — url::Url::from_file_path rejects relative
+                  // paths. Matches the reveal_item_in_dir OHOS branch behavior.
     let canon = std::fs::canonicalize(path.as_ref())?;
     let uri = url::Url::from_file_path(&canon)
         .map_err(|_| crate::Error::InvalidPath(path.as_ref().to_string_lossy().to_string()))?;
