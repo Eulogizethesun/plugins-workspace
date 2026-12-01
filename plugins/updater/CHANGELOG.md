@@ -2,7 +2,7 @@
 
 ## \[Unreleased]
 
-- Added OpenHarmony (OHOS) support through two dedicated APIs: `checkAppGalleryUpdate()` queries the AppGallery `updateManager.checkAppUpdate()` (pure metadata, no dialog), and `showAppGalleryUpdateDialog()` opens the system `showUpdateDialog()` (user-driven, so the promise resolving does not mean the update was installed). The desktop updater APIs (`check`, `Update.download`, `Update.install`, `Update.downloadAndInstall`) are not available on OpenHarmony.
+- Added OpenHarmony (OHOS) support. Six updater commands are registered on that platform: the cross-platform `check` is backed by the AppGallery query; `checkAppGalleryUpdate()` queries the AppGallery `updateManager.checkAppUpdate()` (pure metadata, no dialog); `showAppGalleryUpdateDialog()` opens the system `showUpdateDialog()` (user-driven, so the promise resolving does not mean the update was installed); `download`/`install` are explicit `UnsupportedPlatform` refusal stubs; and `downloadAndInstall` routes to the system update dialog. The desktop byte-download flow (`Update.download` → `Update.install` with progress events) does not exist on OpenHarmony — updates are AppGallery-hosted.
 
 ## \[2.10.1]
 
