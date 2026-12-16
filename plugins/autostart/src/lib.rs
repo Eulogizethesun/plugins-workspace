@@ -123,7 +123,7 @@ impl AutoLaunchManager {
         // the facade fabricates nothing — report the unified version error here
         // so the JS side sees the clean message (the facade gate would surface
         // as "GenericFailure, ..." through the Display round-trip below).
-        use openharmony_ability_plugin_autostart::version;
+        use openharmony_ability::version;
 
         const MIN_AUTOSTART_API_VERSION: i32 = 21;
         let current = version::sdk_api_version();

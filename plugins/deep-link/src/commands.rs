@@ -12,8 +12,8 @@ pub(crate) async fn get_current<R: Runtime>(
     window: Window<R>,
     deep_link: State<'_, DeepLink<R>>,
 ) -> Result<Option<Vec<url::Url>>> {
-    // OpenHarmony: resolves the calling window's UIAbility instance so each
-    // window surfaces its own deep link (design.md D9).
+    // OpenHarmony: all windows share one UIAbility session, so this resolves
+    // to the same app-level want URI as the primary window.
     deep_link.get_current_for_window(&window)
 }
 

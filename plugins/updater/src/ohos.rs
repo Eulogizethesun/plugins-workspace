@@ -23,7 +23,7 @@
 //!   confusing "Plugin not found: updater".
 
 use crate::{Error, Result};
-use openharmony_ability::Updater;
+use openharmony_ability_plugin_updater::{Updater, UpdaterExt};
 use serde::Serialize;
 use tauri::{Manager, Runtime, Webview};
 

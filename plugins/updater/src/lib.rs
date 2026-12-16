@@ -313,7 +313,7 @@ impl Builder {
                 // APP-None is unreachable, guarded only against mutex poisoning;
                 // register_plugin is non-idempotent (Err on duplicate) so failures
                 // are log-only, never propagate.
-                use openharmony_ability::UpdaterBridgePlugin;
+                use openharmony_ability_plugin_updater::UpdaterBridgePlugin;
                 if let Ok(guard) = tauri::ohos::APP.lock() {
                     if let Some(ohos_app) = guard.as_ref() {
                         if let Err(e) = ohos_app.register_plugin(UpdaterBridgePlugin) {

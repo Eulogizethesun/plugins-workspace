@@ -68,7 +68,9 @@ flate2 = "1"
 osakit = { version = "0.3", features = ["full"] }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-openharmony-ability = { path = "../../../openharmony-ability/crates/ability", features = ["updater"] }
+# openharmony-ability #145 split the updater bridge out of the base ability
+# crate into its own plugin crate.
+openharmony-ability-plugin-updater = { path = "../../../openharmony-ability/crates/plugin-updater" }
 
 [features]
 default = ["rustls-tls", "zip"]

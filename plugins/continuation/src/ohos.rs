@@ -14,10 +14,9 @@ const CONTINUATION_DATA_MAX_BYTES: usize = 96 * 1024;
 /// (same pattern as the deep-link plugin). Returns `None` when the app is not
 /// initialized yet or its lock is poisoned — commands then degrade to the
 /// pre-migration defaults (`false` / empty), matching the facade's documented
-/// lock-poisoning semantics. The `ContinuationClient` itself is a zero-sized
-/// handle (the restore/data state lives in openharmony-ability module
-/// statics, `CONTINUATION_RESTORE` / `CONTINUATION_DATA`), so the app lock
-/// here is purely an initialization gate, not a state holder.
+/// lock-poisoning semantics. Since #146 the restore/data state is per
+/// `OpenHarmonyApp` instance and reached through the zero-sized
+/// `ContinuationClient` handle, so the app lock here is also the state holder.
 fn with_continuation_client<T>(
     f: impl FnOnce(&ContinuationClient) -> T,
 ) -> Option<T> {
@@ -55,13 +54,17 @@ pub async fn get_continuation_data() -> Result<Option<String>> {
 /// an empty string clears the snapshot (`onContinue` then refuses with MISMATCH).
 /// Reading is peek-only — a cancelled migration leaves the snapshot for a retry.
 ///
-/// No app handle needed: the snapshot is process-level state (the NAPI reader
-/// has no receiver), so this is a direct free-function call.
+/// #146 moved the snapshot from a module static to per-app-instance state, so
+/// the write goes through [`ContinuationClient`] like the read commands. The
+/// command runs after app setup; a missing app (never observed in practice)
+/// logs and returns Ok, matching the read commands' degradation semantics.
 #[tauri::command]
 pub async fn set_continuation_data(data: String) -> Result<()> {
     if data.len() > CONTINUATION_DATA_MAX_BYTES {
         return Err(Error::PayloadTooLarge);
     }
-    openharmony_ability_plugin_continuation::set_continuation_data(data);
+    if with_continuation_client(|client| client.set_continuation_data(data)).is_none() {
+        log::warn!("set_continuation_data: OHOS app not initialized; snapshot not stored");
+    }
     Ok(())
 }

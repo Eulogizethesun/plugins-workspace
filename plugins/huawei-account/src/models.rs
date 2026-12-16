@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Huawei account info returned to the frontend.
 ///
-/// Mirrors `openharmony_ability::AccountInfo` (p1) field-for-field so the plugin's
+/// Mirrors `openharmony_ability_plugin_account::AccountInfo` (p1) field-for-field so the plugin's
 /// public API stays cross-platform consistent (the desktop stub path does not see
 /// openharmony-ability). On OHOS it is converted via `From`. Per p1 design D9
 /// (option A), the login flow only populates `open_id`/`union_id`/`authorization_code`;
@@ -25,8 +25,8 @@ pub struct AccountInfo {
 }
 
 #[cfg(target_env = "ohos")]
-impl From<openharmony_ability::AccountInfo> for AccountInfo {
-    fn from(a: openharmony_ability::AccountInfo) -> Self {
+impl From<openharmony_ability_plugin_account::AccountInfo> for AccountInfo {
+    fn from(a: openharmony_ability_plugin_account::AccountInfo) -> Self {
         AccountInfo {
             uid: a.uid,
             open_id: a.open_id,
