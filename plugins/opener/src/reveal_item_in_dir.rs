@@ -156,7 +156,7 @@ mod imp {
             // knowledge) and surfaces as a documented error; a Want matching
             // no handler surfaces as "reveal is not supported" (startAbility
             // error 16000019/16000001).
-            use openharmony_ability_plugin_url::UrlExt;
+            use openharmony_ability_plugin_files::FilesExt;
             let ohos_app = crate::ohos_app()?;
             ohos_app
                 .reveal_in_dir(parent.to_string_lossy().to_string())

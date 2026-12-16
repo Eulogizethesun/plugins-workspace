@@ -8,7 +8,7 @@
 //!   `@ohos-rs/ability-plugin-account` package).
 //! - Other platforms: commands return `Unsupported`.
 //!
-//! On OHOS, commands route directly to `openharmony_ability_plugin_account::HuaweiAccount`,
+//! On OHOS, commands route directly to `openharmony_ability_plugin_account::AccountClient`,
 //! bypassing the mobile plugin command pipe. See `design.md` (p2) D1/D2.
 
 #![cfg(not(any(target_os = "android", target_os = "ios")))]

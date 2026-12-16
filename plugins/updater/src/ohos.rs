@@ -23,7 +23,7 @@
 //!   confusing "Plugin not found: updater".
 
 use crate::{Error, Result};
-use openharmony_ability_plugin_updater::{Updater, UpdaterExt};
+use openharmony_ability_plugin_updater::{UpdaterClient, UpdaterExt};
 use serde::Serialize;
 use tauri::{Manager, Runtime, Webview};
 
@@ -64,7 +64,7 @@ pub(crate) struct UpdateMetadata {
 ///
 /// The `tauri::ohos::APP` guard is acquired and dropped inside this helper,
 /// so the lock is never held across an await.
-fn updater_bridge() -> Result<Updater> {
+fn updater_bridge() -> Result<UpdaterClient> {
     let guard = tauri::ohos::APP
         .lock()
         .map_err(|_| Error::Network("OHOS APP mutex poisoned".into()))?;
@@ -94,22 +94,23 @@ fn updater_bridge() -> Result<Updater> {
 #[tauri::command]
 pub(crate) async fn check<R: Runtime>(_webview: Webview<R>) -> Result<Option<UpdateMetadata>> {
     let updater = updater_bridge()?;
+    let current_version = _webview.package_info().version.to_string();
 
     match updater.check().await {
         // No update available: AppGallery reports nothing, so `check()`
         // resolves to `null` — the desktop contract's no-update semantics.
-        Ok(None) => Ok(None),
-        Ok(Some(r)) => Ok(Some(UpdateMetadata {
+        Ok(r) if !r.available => Ok(None),
+        Ok(r) => Ok(Some(UpdateMetadata {
             rid: 0,
             version: r
                 .version
-                .filter(|v| !v.is_empty())
+                .filter(|v| !v.is_empty() && v != "unknown")
                 .unwrap_or_else(|| "unknown".into()),
             raw_json: serde_json::json!({
                 "source": "appGallery",
-                "currentVersion": r.current_version,
+                "currentVersion": current_version,
             }),
-            current_version: r.current_version,
+            current_version,
             date: None,
             body: None,
         })),
@@ -127,20 +128,21 @@ pub(crate) async fn check_app_gallery_update<R: Runtime>(
     webview: Webview<R>,
 ) -> Result<AppGalleryUpdateInfo> {
     let updater = updater_bridge()?;
+    let current_version = webview.package_info().version.to_string();
 
     match updater.check().await {
-        Ok(None) => {
+        Ok(r) if !r.available => {
             // No update available: AppGallery reports nothing, so fall back to
             // the bundled version from `Manager::package_info()`.
             Ok(AppGalleryUpdateInfo {
                 available: false,
-                current_version: webview.package_info().version.to_string(),
+                current_version,
                 version: None,
             })
         }
-        Ok(Some(r)) => Ok(AppGalleryUpdateInfo {
+        Ok(r) => Ok(AppGalleryUpdateInfo {
             available: true,
-            current_version: r.current_version,
+            current_version,
             // The SDK 12 ArkTS fallback is the literal "unknown" (on API < 20
             // the new version number is not available); map that and the empty
             // string to `None` so JS can rely on `version == null`. Since

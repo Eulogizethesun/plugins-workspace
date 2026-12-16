@@ -280,7 +280,11 @@ mod imp {
 
                 // Lazy take: first get_current reads cold-start want.uri (stored by onAbilityCreateWithWant)
                 let initial = crate::with_ohos_app(|app| match app.deep_link() {
-                    Ok(client) => client.take_initial_uri(),
+                    Ok(client) => client
+                        .take_initial_uri()
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
                     Err(_) => String::new(),
                 })
                 .unwrap_or_default();

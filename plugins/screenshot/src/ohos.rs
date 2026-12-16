@@ -4,47 +4,58 @@
 
 use crate::{error::Error, CapturedImageDto, Result, RgbaDto};
 
-impl From<openharmony_ability_plugin_screenshot::CapturedImage> for CapturedImageDto {
-    fn from(image: openharmony_ability_plugin_screenshot::CapturedImage) -> Self {
-        Self {
-            png_base64: image.png_base64,
-            width: image.width,
-            height: image.height,
-        }
-    }
-}
+use base64::Engine as _;
+use openharmony_ability_plugin_webview::{
+    WebviewCaptureResponse, WebviewClient, WebviewPickColorResponse,
+};
 
-impl From<openharmony_ability_plugin_screenshot::Rgba> for RgbaDto {
-    fn from(color: openharmony_ability_plugin_screenshot::Rgba) -> Self {
-        Self {
-            r: color.r,
-            g: color.g,
-            b: color.b,
-            a: color.a,
-        }
-    }
-}
-
-/// Builds a `ScreenshotClient` bound to the process-wide OHOS app.
+/// Builds a `WebviewClient` bound to the process-wide OHOS app.
 ///
 /// The `APP` mutex guard is fully dropped before this returns (the client holds its
 /// own `BridgeRuntime` clone), so callers may `.await` freely — the `!Send` guard
 /// never crosses an await point.
-fn client() -> Result<openharmony_ability_plugin_screenshot::ScreenshotClient> {
-    use openharmony_ability_plugin_screenshot::ScreenshotExt;
-
+fn client() -> Result<WebviewClient> {
     let guard = tauri::ohos::APP
         .lock()
         .map_err(|_| Error::Screenshot("OHOS APP mutex poisoned".to_string()))?;
     let app = guard
         .as_ref()
         .ok_or_else(|| Error::Screenshot("OHOS APP not initialized".to_string()))?;
-    app.screenshot()
-        .map_err(|e| Error::Screenshot(e.reason.clone()))
+    WebviewClient::new(app).map_err(|e| Error::Screenshot(e.reason.to_string()))
 }
 
-fn map_error(err: openharmony_ability_plugin_screenshot::ScreenshotError) -> Error {
-    Error::from_screenshot_message(&err.to_string())
+/// Maps a bridge rejection reason to the frontend-facing error string.
+///
+/// Mirrors the classification the former `openharmony-ability-plugin-screenshot`
+/// facade applied: an unknown controller id and a snapshot that could not be
+/// produced (retries exhausted / timeout) become stable short strings, anything
+/// else keeps the original message.
+fn map_reason(reason: &str) -> Error {
+    let lower = reason.to_ascii_lowercase();
+    if reason.contains("Unknown WebView controller") {
+        Error::Screenshot("unknown webview".to_string())
+    } else if lower.contains("webpagesnapshot") || lower.contains("timed out") {
+        Error::Screenshot("snapshot unavailable".to_string())
+    } else {
+        Error::Screenshot(reason.to_string())
+    }
+}
+
+fn map_response(response: WebviewCaptureResponse) -> CapturedImageDto {
+    CapturedImageDto {
+        png_base64: base64::engine::general_purpose::STANDARD.encode(response.png.as_ref()),
+        width: response.width,
+        height: response.height,
+    }
+}
+
+fn map_color(color: WebviewPickColorResponse) -> RgbaDto {
+    RgbaDto {
+        r: color.r,
+        g: color.g,
+        b: color.b,
+        a: color.a,
+    }
 }
 
 /// Captures the calling webview as a base64 PNG with its pixel dimensions.
@@ -57,10 +68,11 @@ pub async fn capture_webview<R: tauri::Runtime>(
 ) -> Result<CapturedImageDto> {
     let client = client()?;
     client
-        .capture_webview(webview.label())
+        .handle(webview.label())
+        .capture_webview()
         .await
-        .map(CapturedImageDto::from)
-        .map_err(map_error)
+        .map(map_response)
+        .map_err(|e| map_reason(&e.reason))
 }
 
 /// Reads the color of the pixel at snapshot coordinates (`x`, `y`) from the calling
@@ -73,8 +85,9 @@ pub async fn pick_color<R: tauri::Runtime>(
 ) -> Result<RgbaDto> {
     let client = client()?;
     client
-        .pick_color(webview.label(), x, y)
+        .handle(webview.label())
+        .pick_color(x, y)
         .await
-        .map(RgbaDto::from)
-        .map_err(map_error)
+        .map(map_color)
+        .map_err(|e| map_reason(&e.reason))
 }

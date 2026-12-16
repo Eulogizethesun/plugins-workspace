@@ -4,7 +4,7 @@
 
 //! OpenHarmony implementation for the huawei-account plugin.
 //!
-//! Routes to `openharmony_ability_plugin_account::HuaweiAccount` via the typed bridge plugin
+//! Routes to `openharmony_ability_plugin_account::AccountClient` via the typed bridge plugin
 //! (`ohos.account` AsyncPluginBase, ArkTS `AccountPlugin.ets`) using plain
 //! `#[tauri::command]` + `generate_handler!`, bypassing the mobile plugin command
 //! pipe (`run_mobile_plugin` / `dispatch_run_command` / `PENDING_PLUGIN_CALLS`).
@@ -19,20 +19,20 @@ use crate::{error::Error, models::AccountInfo};
 
 type Result<T> = std::result::Result<T, Error>;
 
-/// Builds a `HuaweiAccount` bound to the process-wide OHOS app.
+/// Builds an `AccountClient` bound to the process-wide OHOS app.
 ///
 /// The `APP` mutex guard is fully dropped before this returns (the client holds
 /// its own `BridgeRuntime` clone), so callers may `.await` freely — the `!Send`
 /// guard never crosses an await point. Same shape as the accessibility and
 /// screenshot plugins' `client()` helpers.
-fn account() -> Result<openharmony_ability_plugin_account::HuaweiAccount> {
+fn account() -> Result<openharmony_ability_plugin_account::AccountClient> {
     let guard = tauri::ohos::APP
         .lock()
         .map_err(|_| Error::from_napi_reason("OHOS APP mutex poisoned"))?;
     let app = guard
         .as_ref()
         .ok_or_else(|| Error::from_napi_reason("OHOS APP not initialized"))?;
-    openharmony_ability_plugin_account::HuaweiAccount::new(app)
+    openharmony_ability_plugin_account::AccountClient::new(app)
         .map_err(|e| Error::from_napi_reason(&e.reason))
 }
 

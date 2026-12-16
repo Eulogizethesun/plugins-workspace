@@ -4,6 +4,27 @@
 
 use std::sync::Mutex;
 
+#[cfg(target_env = "ohos")]
+fn want_parameters_json(
+    entries: &[openharmony_ability_plugin_deep_link::WantParameterEntry],
+) -> String {
+    use serde_json::{Map, Number, Value};
+    let mut map = Map::new();
+    for entry in entries {
+        let value = if let Some(s) = &entry.string_value {
+            Value::String(s.clone())
+        } else if let Some(n) = entry.number_value.and_then(Number::from_f64) {
+            Value::Number(n)
+        } else if let Some(b) = entry.boolean_value {
+            Value::Bool(b)
+        } else {
+            Value::Null
+        };
+        map.insert(entry.key.clone(), value);
+    }
+    Value::Object(map).to_string()
+}
+
 use crate::SingleInstanceCallback;
 use tauri::{
     plugin::{self, TauriPlugin},
@@ -29,7 +50,10 @@ pub fn init<R: Runtime>(cb: Box<SingleInstanceCallback<R>>) -> TauriPlugin<R> {
                 let params_json = if let Ok(guard) = tauri::ohos::APP.lock() {
                     if let Some(ohos_app) = guard.as_ref() {
                         match ohos_app.deep_link() {
-                            Ok(client) => client.take_want_parameters(),
+                            Ok(client) => client
+                                .take_want_parameters()
+                                .map(|entries| want_parameters_json(&entries))
+                                .unwrap_or_else(|_| String::new()),
                             Err(_) => String::new(),
                         }
                     } else {
