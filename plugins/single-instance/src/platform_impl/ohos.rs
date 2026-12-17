@@ -13,8 +13,18 @@ fn want_parameters_json(
     for entry in entries {
         let value = if let Some(s) = &entry.string_value {
             Value::String(s.clone())
-        } else if let Some(n) = entry.number_value.and_then(Number::from_f64) {
-            Value::Number(n)
+        } else if let Some(raw) = entry.number_value {
+            // Keep integral values as integers so `42` stays `42` instead of
+            // becoming `42.0` in the JSON string handed to the callback.
+            let number = if raw.fract() == 0.0
+                && raw >= i64::MIN as f64
+                && raw < 9_223_372_036_854_775_808.0
+            {
+                Some(Number::from(raw as i64))
+            } else {
+                Number::from_f64(raw)
+            };
+            number.map(Value::Number).unwrap_or(Value::Null)
         } else if let Some(b) = entry.boolean_value {
             Value::Bool(b)
         } else {

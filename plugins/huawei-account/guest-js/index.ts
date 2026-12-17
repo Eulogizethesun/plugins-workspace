@@ -10,8 +10,10 @@
 
 import { invoke } from '@tauri-apps/api/core'
 
-/** Huawei account info. On OHOS the login flow only fills openId/unionId/authorizationCode
- *  (uid/displayName/avatarUri empty, accessToken null — p1 design D9 option A). */
+/** Huawei account info. On OHOS the login flow only fills
+ *  openId/unionId/authorizationCode/idToken (uid/displayName/avatarUri empty,
+ *  accessToken null — p1 design D9 option A); idToken is null when the
+ *  provider does not return one. */
 export interface AccountInfo {
   uid: string
   openId: string
@@ -20,6 +22,7 @@ export interface AccountInfo {
   avatarUri: string
   authorizationCode: string
   accessToken: string | null
+  idToken: string | null
 }
 
 /** Interactive login — forces the Huawei account login UI. */

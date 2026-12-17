@@ -78,18 +78,17 @@ where
 }
 
 /// OHOS variant of [`reveal_item_in_dir`]: async — the reveal goes through the
-/// openharmony-ability bridge (TSFN → ArkTS Want). The ArkTS side starts an
-/// **implicit** Want — `action: "ohos.want.action.viewData"` with the parent
-/// directory URI in `want.parameters.fileUri` (a file-manager virtual URI
-/// where the public-directory prefix's top-level directory is mapped to a
-/// virtual name inside the URI value; `want.parameters.external_storage_uuid`
-/// is the constant `"LOCAL"`, the local disk id) and NO flags set — and lets
-/// the system resolve the handler; no bundle, ability, or module name is
-/// hardcoded. When no handler matches the Want, `startAbility` fails with
-/// error 16000019 or 16000001 ("No matching ability is found" / "The
-/// specified ability does not exist") and the plugin surfaces a clear
-/// "reveal is not supported" error to the caller; a 16000011 failure is a
-/// destroyed calling context and surfaces as a context error instead.
+/// openharmony-ability bridge (TSFN → ArkTS `startAbility`). Only 2in1/pc
+/// desktop devices are supported; other device types fail immediately. The
+/// ArkTS side starts an **explicit** Want targeting the built-in file manager
+/// (`bundleName: "com.huawei.hmos.filemanager"`,
+/// `abilityName: "MainAbility"`, `moduleName: "pc"`) with the parent directory
+/// in `want.parameters.fileUri` (a file-manager virtual URI where the
+/// public-directory prefix's top-level directory is mapped to a virtual name
+/// inside the URI value) and `want.parameters.external_storage_uuid = "LOCAL"`
+/// (the local disk id); no flags are set. A `startAbility` failure is surfaced
+/// as `reveal-in-dir startAbility failed: ...`, and a context destroyed while
+/// the request is running is reported as an ability-destroyed error.
 #[cfg(target_env = "ohos")]
 pub async fn reveal_item_in_dir<P: AsRef<Path>>(path: P) -> crate::Result<()> {
     reveal_items_in_dir(std::iter::once(path)).await
@@ -111,8 +110,7 @@ where
         // ENOENT even for existing paths), so canonicalize would fail for the
         // very paths that CAN be revealed. Pass the raw path through — the
         // ArkTS side maps known public prefixes to the directory URI carried
-        // in the Want and the handler resolved by the system is the arbiter
-        // of what it opens.
+        // in the explicit file-manager Want and rejects unsupported prefixes.
         // Sandbox paths (the only ones the app can see) keep full validation.
         let path = canonicalize(path.as_ref()).unwrap_or_else(|_| path.as_ref().to_path_buf());
         canonicalized.push(path);
@@ -145,17 +143,17 @@ mod imp {
                 .parent()
                 .ok_or_else(|| crate::Error::NoParent(path.to_path_buf()))?;
             // Pass the REAL filesystem path of the parent directory. The ArkTS
-            // side (UrlPlugin.ets) maps it to the directory URI carried in
+            // side (FilesPlugin.ets) maps it to the directory URI carried in
             // want.parameters.fileUri (the public-prefix top-level directory
             // is mapped to the virtual name INSIDE that URI value; the
             // separate want.parameters.external_storage_uuid is the constant
-            // "LOCAL", the local disk id) and starts an implicit viewData
-            // Want with NO flags — the system resolves the handler, no
-            // bundle/ability/module name is hardcoded. Sandbox/unmappable-prefix
-            // detection is done ArkTS-side (it owns OHOS sandbox layout
-            // knowledge) and surfaces as a documented error; a Want matching
-            // no handler surfaces as "reveal is not supported" (startAbility
-            // error 16000019/16000001).
+            // "LOCAL", the local disk id) and starts an explicit Want for the
+            // built-in file manager (com.huawei.hmos.filemanager / MainAbility
+            // / module pc) with NO flags. It is only available on 2in1/pc
+            // desktop devices; sandbox/unmappable-prefix detection is done
+            // ArkTS-side (it owns OHOS sandbox layout knowledge) and surfaces
+            // as a documented error, while startAbility failures are reported
+            // as "reveal-in-dir startAbility failed: ...".
             use openharmony_ability_plugin_files::FilesExt;
             let ohos_app = crate::ohos_app()?;
             ohos_app

@@ -155,11 +155,10 @@ mod imp {
         }
 
         /// Per-window variant of [`Self::get_current`], which the `getCurrent`
-        /// command routes through (OpenHarmony resolves each window's
-        /// UIAbility instance for its own deep link). Android has no
-        /// multi-instance semantics, so this delegates to the app-level
-        /// [`Self::get_current`] — behavior is identical to before the
-        /// command gained the per-window route.
+        /// command routes through. There is no per-window deep-link state on
+        /// any platform: OpenHarmony runs one UIAbility session per app, and
+        /// Android has no multi-instance semantics either, so `window` is
+        /// ignored and this delegates to the app-level [`Self::get_current`].
         pub fn get_current_for_window(
             &self,
             _window: &tauri::Window<R>,
@@ -272,7 +271,7 @@ mod imp {
         /// - **Windows / Linux**: This function reads the command line arguments and checks if there's only one value, which must be an URL with scheme matching one of the configured values.
         ///   Note that you must manually check the arguments when registering deep link schemes dynamically with [`Self::register`].
         ///   Additionally, the deep link might have been provided as a CLI argument so you should check if its format matches what you expect.
-        /// - **OpenHarmony**: Returns the cold-start want uri captured in `onAbilityCreateWithWant` (lazy take, read-once via `take_initial_want_uri`); subsequent calls fall back to the cached `current` set by `RunEvent::Opened`.
+        /// - **OpenHarmony**: Returns the app-wide cold-start want uri captured in `onAbilityCreateWithWant` (lazy take, read-once via `take_initial_uri`; the first call that sees it stores it in the cached `current` when that cache is still empty); later warm links are stored in the cached `current` by `RunEvent::Opened`.
         pub fn get_current(&self) -> crate::Result<Option<Vec<url::Url>>> {
             #[cfg(target_env = "ohos")]
             {
@@ -297,10 +296,9 @@ mod imp {
                             current.replace(vec![url]);
                         }
                     } else {
-                        // Redaction policy (same as get_current_for_window
-                        // below): the URI can embed tokens, so warn stays for
-                        // observability but carries only the payload length —
-                        // the full URI was already logged at debug above.
+                        // The URI can embed tokens, so this warning carries
+                        // only the payload length for observability; the full
+                        // URI was already logged at debug above.
                         tracing::warn!(
                             "failed to parse initial want uri ({} bytes)",
                             initial.len()

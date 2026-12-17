@@ -17,7 +17,7 @@ linux = { level = "full", notes = "" }
 macos = { level = "full", notes = "" }
 android = { level = "partial", notes = "Only allows to open URLs via `open`" }
 ios = { level = "partial", notes = "Only allows to open URLs via `open`" }
-openharmony = { level = "partial", notes = "Opens URLs/paths with the system default application only (`with`/`inAppBrowser` unsupported); reveal opens the first item's parent directory via an implicit `ohos.want.action.viewData` Want (system-resolved handler, no hardcoded bundle/ability/module name and no flags; no matching handler reports reveal as unsupported, startAbility 16000019/16000001) — see README for limitations." }
+openharmony = { level = "partial", notes = "Opens URLs/paths with the system default application only (`with`/`inAppBrowser` unsupported); reveal is supported on 2in1/pc desktop devices only and opens the first item's parent directory via an explicit Want to the built-in file manager (com.huawei.hmos.filemanager / MainAbility / module pc, LOCAL storage UUID, no flags); startAbility failures or unsupported device types are reported as errors — see README for limitations." }
 
 
 [build-dependencies]

@@ -94,6 +94,11 @@ struct RegisteredShortcut<R: Runtime> {
     /// explicit `unregister` moves it out to surface the native error.
     #[cfg(target_env = "ohos")]
     monitor: Option<ohos::ShortcutMonitor>,
+    /// OHOS: unique per-registration stamp so the attach/cleanup paths only
+    /// touch the entry they created, even if the same id was removed or
+    /// re-registered concurrently.
+    #[cfg(target_env = "ohos")]
+    stamp: u64,
 }
 
 // ─── Platform-specific GlobalHotKeyManager ──────────────────────────────────
@@ -149,7 +154,7 @@ fn lock_shortcuts<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// this message instead of resolving a bool (on other platforms the command
 /// always answers with a bool).
 #[cfg(target_env = "ohos")]
-fn ohos_require_hotkey_api(op: &str) -> Result<()> {
+pub(crate) fn ohos_require_hotkey_api(op: &str) -> Result<()> {
     use openharmony_ability::version;
 
     const MIN_HOTKEY_API_VERSION: i32 = 14;
@@ -195,15 +200,20 @@ impl<R: Runtime> GlobalShortcut<R> {
         handler: Option<Arc<HandlerFn<R>>>,
     ) -> Result<()> {
         let id = shortcut.id();
-        // Insert before the native registration so a hotkey that fires
-        // immediately finds its handler; a rejected registration removes the
-        // entry again (fail-fast, like desktop).
-        lock_shortcuts(&self.shortcuts).insert(
+        let stamp = ohos::next_registration_stamp();
+        let active = ohos::ActiveRegistration::new(stamp);
+        // Insert before the native registration so the eventual native
+        // callback finds its handler once the hub slot is attached; an event
+        // delivered before attach sees no live slot and is dropped. If the
+        // native monitor is rejected, the previous entry (if any) is restored
+        // (fail-fast, like desktop).
+        let previous = lock_shortcuts(&self.shortcuts).insert(
             id,
             RegisteredShortcut {
                 shortcut: shortcut.clone(),
                 handler: handler.clone(),
                 monitor: None,
+                stamp,
             },
         );
         let monitor = match ohos::register_entry_monitor(
@@ -211,17 +221,53 @@ impl<R: Runtime> GlobalShortcut<R> {
             &self.shortcuts,
             self.handler.clone(),
             &shortcut,
+            stamp,
         ) {
             Ok(monitor) => monitor,
             Err(e) => {
-                lock_shortcuts(&self.shortcuts).remove(&id);
+                // Clear this attempt's in-flight mark before deciding whether
+                // to restore the predecessor: a peer whose registration fails
+                // after this point must not see this failed attempt as still
+                // active and resurrect its monitor-less entry.
+                drop(active);
+                let mut shortcuts = lock_shortcuts(&self.shortcuts);
+                if shortcuts
+                    .get(&id)
+                    .is_some_and(|entry| entry.stamp == stamp)
+                {
+                    let restore = previous.filter(|prev| {
+                        prev.monitor.is_some() || ohos::registration_is_active(prev.stamp)
+                    });
+                    if let Some(previous) = restore {
+                        shortcuts.insert(id, previous);
+                    } else {
+                        shortcuts.remove(&id);
+                    }
+                }
                 return Err(Error::GlobalHotkey(e));
             }
         };
-        // If the entry was unregistered in the meantime `get_mut` returns
-        // None and the monitor is dropped, which unregisters the hotkey.
+        // Attach only to the entry this registration created. If it was
+        // unregistered or replaced in the meantime, the monitor is dropped
+        // here, which unregisters the hotkey.
+        let mut monitor = Some(monitor);
+        let mut attached = false;
         if let Some(entry) = lock_shortcuts(&self.shortcuts).get_mut(&id) {
-            entry.monitor = Some(monitor);
+            if entry.stamp == stamp {
+                entry.monitor = monitor.take();
+                attached = true;
+            }
+        }
+        if !attached {
+            // Last writer wins: the entry was unregistered or replaced by a
+            // newer registration while this native monitor was being created.
+            // Drop this monitor (unregistering its subscription) and report
+            // success, leaving the newer store state in place.
+            log::info!(
+                "[global-shortcut] OHOS id={} registration superseded before attach; dropping monitor",
+                id
+            );
+            return Ok(());
         }
         log::info!(
             "[global-shortcut] OHOS registered id={} shortcut={}",
@@ -337,9 +383,10 @@ impl<R: Runtime> GlobalShortcut<R> {
 
         #[cfg(target_env = "ohos")]
         {
-            // Native monitors unregister synchronously, so there is no
-            // in-flight registration to race: drop the local entry and then
-            // surface the native error, if any.
+            // Remove the local entry first: an in-flight registration for this
+            // id that attaches afterwards sees the entry missing (or a newer
+            // stamp) and drops its monitor. Then surface the native error, if
+            // any.
             let entry = lock_shortcuts(&self.shortcuts).remove(&shortcut.id());
             if let Some(RegisteredShortcut {
                 monitor: Some(monitor),
@@ -680,7 +727,7 @@ impl<R: Runtime> Builder<R> {
                     });
                 }
 
-                // ─── OHOS: use openharmony-ability ───────────────────────
+                // ─── OHOS: native hotkey monitor ─────────────────────────
                 #[cfg(target_env = "ohos")]
                 ohos_setup(app.clone(), shortcuts, handler, store);
 

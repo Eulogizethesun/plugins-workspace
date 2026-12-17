@@ -18,15 +18,16 @@
 //! - the native monitor wrapper and the shortcut-event dispatcher
 //! - the plugin setup (`ohos_setup`) invoked by `Builder::build`
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use ohos_multi_modal_input_binding::sys::{self, Input_Hotkey};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::{GlobalShortcut, HandlerFn, HotKeyId, RegisteredShortcut};
+use crate::{ohos_require_hotkey_api, GlobalShortcut, HandlerFn, HotKeyId, RegisteredShortcut};
 
 // ─── Shortcut types (drop-in for the global_hotkey re-exports) ──────────────
 
@@ -370,7 +371,14 @@ type HotkeyCallback = Arc<dyn Fn(&HotkeySpec) + Send + Sync + 'static>;
 /// Owned native hotkey object. Kept alive while its monitor is registered.
 struct OwnedHotkey(NonNull<Input_Hotkey>);
 
-// SAFETY: the native object is only touched while `HOTKEY_HUB` is locked.
+// SAFETY: each `OwnedHotkey` has a single owner at a time: the creating thread
+// builds it and moves it through `HotkeyHub::attach` into one `HOTKEY_HUB`
+// slot, and `HotkeyHub::detach` moves it back out to the detaching thread,
+// which removes it from the native monitor and drops it. The pointer is moved
+// between threads but never aliased; the native hotkey service may consult it
+// while the monitor is registered. Destruction only happens after removal:
+// attach-failure paths remove it on the creating thread, and when native
+// removal fails the object is forgotten (leaked) instead of destroyed.
 unsafe impl Send for OwnedHotkey {}
 
 impl OwnedHotkey {
@@ -412,14 +420,28 @@ impl Drop for OwnedHotkey {
     }
 }
 
+enum SlotState {
+    /// Native monitor creation is in flight; the creating thread owns it.
+    Creating,
+    /// Native monitor is live.
+    Live(OwnedHotkey),
+    /// Last subscriber detached; native removal is in flight.
+    Removing,
+}
+
 struct HotkeySlot {
-    hotkey: OwnedHotkey,
+    state: SlotState,
     subscribers: Vec<(u64, HotkeyCallback)>,
 }
 
 struct HotkeyHub {
     next_token: u64,
     slots: HashMap<HotkeySpec, HotkeySlot>,
+}
+
+enum DetachedHotkey {
+    Done,
+    Remove(Option<OwnedHotkey>),
 }
 
 static HOTKEY_HUB: LazyLock<Mutex<HotkeyHub>> = LazyLock::new(|| {
@@ -429,55 +451,107 @@ static HOTKEY_HUB: LazyLock<Mutex<HotkeyHub>> = LazyLock::new(|| {
     })
 });
 
+fn lock_hotkey_hub() -> MutexGuard<'static, HotkeyHub> {
+    match HOTKEY_HUB.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
 impl HotkeyHub {
-    fn register(
+    /// Adds the subscriber under the hub lock and reports whether this thread
+    /// must create the native monitor. Concurrent state changes for the same
+    /// spec fail instead of blocking, so a handler invoked synchronously from
+    /// inside a native call can re-enter without deadlocking.
+    fn reserve(
         &mut self,
         spec: &HotkeySpec,
         callback: HotkeyCallback,
-    ) -> std::result::Result<u64, String> {
+    ) -> std::result::Result<(u64, bool), String> {
         let token = self.next_token;
         self.next_token = self.next_token.wrapping_add(1).max(1);
         if let Some(slot) = self.slots.get_mut(spec) {
-            slot.subscribers.push((token, callback));
-            return Ok(token);
+            match &slot.state {
+                SlotState::Live(_) => {
+                    slot.subscribers.push((token, callback));
+                    return Ok((token, false));
+                }
+                SlotState::Creating => {
+                    return Err("hotkey registration is already in progress".to_string());
+                }
+                SlotState::Removing => {
+                    return Err("hotkey unregistration is in progress".to_string());
+                }
+            }
         }
-        let hotkey = OwnedHotkey::from_spec(spec)?;
         self.slots.insert(
             spec.clone(),
             HotkeySlot {
-                hotkey,
+                state: SlotState::Creating,
                 subscribers: vec![(token, callback)],
             },
         );
-        Ok(token)
+        Ok((token, true))
     }
 
-    fn unregister(&mut self, spec: &HotkeySpec, token: u64) -> std::result::Result<(), String> {
+    /// Removes a slot whose native creation failed before attach.
+    fn fail_create(&mut self, spec: &HotkeySpec) {
+        if matches!(
+            self.slots.get(spec).map(|slot| &slot.state),
+            Some(SlotState::Creating)
+        ) {
+            self.slots.remove(spec);
+        }
+    }
+
+    fn attach(
+        &mut self,
+        spec: &HotkeySpec,
+        hotkey: OwnedHotkey,
+    ) -> std::result::Result<(), OwnedHotkey> {
+        if let Some(slot) = self.slots.get_mut(spec) {
+            if matches!(&slot.state, SlotState::Creating) && !slot.subscribers.is_empty() {
+                slot.state = SlotState::Live(hotkey);
+                return Ok(());
+            }
+        }
+        Err(hotkey)
+    }
+
+    fn detach(&mut self, spec: &HotkeySpec, token: u64) -> DetachedHotkey {
         let Some(slot) = self.slots.get_mut(spec) else {
-            return Ok(());
+            return DetachedHotkey::Done;
         };
         let Some(pos) = slot.subscribers.iter().position(|(id, _)| *id == token) else {
-            return Ok(());
+            return DetachedHotkey::Done;
         };
         slot.subscribers.swap_remove(pos);
         if !slot.subscribers.is_empty() {
-            return Ok(());
+            return DetachedHotkey::Done;
         }
-        let result = slot.hotkey.remove();
-        if result.is_ok() {
-            log::info!(
-                "[global-shortcut] hotkey unregistered pre_keys={:?} final={}",
-                spec.pre_keys,
-                spec.final_key
-            );
+        match std::mem::replace(&mut slot.state, SlotState::Removing) {
+            SlotState::Live(hotkey) => DetachedHotkey::Remove(Some(hotkey)),
+            SlotState::Creating => {
+                slot.state = SlotState::Creating;
+                DetachedHotkey::Done
+            }
+            SlotState::Removing => DetachedHotkey::Done,
+        }
+    }
+
+    fn finish_remove(&mut self, spec: &HotkeySpec) {
+        if matches!(
+            self.slots.get(spec).map(|slot| &slot.state),
+            Some(SlotState::Removing)
+        ) {
             self.slots.remove(spec);
         }
-        result
     }
 
     fn snapshot(&self, spec: &HotkeySpec) -> Vec<HotkeyCallback> {
         self.slots
             .get(spec)
+            .filter(|slot| matches!(&slot.state, SlotState::Live(_)))
             .map(|slot| {
                 slot.subscribers
                     .iter()
@@ -534,10 +608,7 @@ unsafe extern "C" fn native_hotkey_trampoline(raw: *mut Input_Hotkey) {
         spec.pre_keys,
         spec.final_key
     );
-    let callbacks = match HOTKEY_HUB.lock() {
-        Ok(hub) => hub.snapshot(&spec),
-        Err(poisoned) => poisoned.into_inner().snapshot(&spec),
-    };
+    let callbacks = lock_hotkey_hub().snapshot(&spec);
     for callback in callbacks {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(&spec)));
     }
@@ -555,11 +626,40 @@ impl ShortcutMonitor {
     where
         F: Fn(&HotkeySpec) + Send + Sync + 'static,
     {
-        let mut hub = match HOTKEY_HUB.lock() {
-            Ok(hub) => hub,
-            Err(poisoned) => poisoned.into_inner(),
+        let (token, needs_native) = lock_hotkey_hub().reserve(spec, Arc::new(callback))?;
+        if !needs_native {
+            return Ok(Self {
+                spec: spec.clone(),
+                token: Some(token),
+            });
+        }
+        let hotkey = match OwnedHotkey::from_spec(spec) {
+            Ok(hotkey) => hotkey,
+            Err(error) => {
+                lock_hotkey_hub().fail_create(spec);
+                return Err(error);
+            }
         };
-        let token = hub.register(spec, Arc::new(callback))?;
+        let failed = match lock_hotkey_hub().attach(spec, hotkey) {
+            Ok(()) => None,
+            Err(hotkey) => Some(hotkey),
+        };
+        if let Some(hotkey) = failed {
+            // The slot disappeared before attach; undo the native registration.
+            // If removal fails, leak the handle instead of destroying a
+            // possibly-live monitor.
+            lock_hotkey_hub().fail_create(spec);
+            if let Err(error) = hotkey.remove() {
+                log::warn!(
+                    "[global-shortcut] failed to undo orphan hotkey pre_keys={:?} final={}: {:?}",
+                    spec.pre_keys,
+                    spec.final_key,
+                    error
+                );
+                std::mem::forget(hotkey);
+            }
+            return Err("hotkey registration was cancelled before attach".to_string());
+        }
         Ok(Self {
             spec: spec.clone(),
             token: Some(token),
@@ -575,11 +675,39 @@ impl ShortcutMonitor {
         let Some(token) = self.token.take() else {
             return Ok(());
         };
-        let mut hub = match HOTKEY_HUB.lock() {
-            Ok(hub) => hub,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        hub.unregister(&self.spec, token)
+        let detached = lock_hotkey_hub().detach(&self.spec, token);
+        match detached {
+            DetachedHotkey::Done => Ok(()),
+            DetachedHotkey::Remove(None) => Ok(()),
+            DetachedHotkey::Remove(Some(hotkey)) => {
+                let result = hotkey.remove();
+                lock_hotkey_hub().finish_remove(&self.spec);
+                match result {
+                    Ok(()) => {
+                        log::info!(
+                            "[global-shortcut] hotkey unregistered pre_keys={:?} final={}",
+                            self.spec.pre_keys,
+                            self.spec.final_key
+                        );
+                        Ok(())
+                    }
+                    Err(error) => {
+                        // The slot was already cleared, so the next registration
+                        // creates a fresh monitor instead of reusing a dead slot.
+                        // Do not destroy the native object while the monitor may
+                        // still be registered (use-after-free).
+                        log::warn!(
+                            "[global-shortcut] hotkey unregister failed pre_keys={:?} final={}: {:?}",
+                            self.spec.pre_keys,
+                            self.spec.final_key,
+                            error
+                        );
+                        std::mem::forget(hotkey);
+                        Err(error)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -596,17 +724,62 @@ pub(crate) fn lock_shortcuts<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Registration stamps whose attempt is still in flight. A failed registration
+/// only restores its superseded predecessor while that predecessor still has a
+/// monitor or is itself in flight, and clears its own stamp before that check
+/// so a peer failing afterwards cannot resurrect the failed attempt as a
+/// monitor-less ghost entry. This avoids serializing native calls under a
+/// lock.
+static ACTIVE_REGISTRATIONS: LazyLock<Mutex<HashSet<u64>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+pub(crate) struct ActiveRegistration(u64);
+
+impl ActiveRegistration {
+    pub(crate) fn new(stamp: u64) -> Self {
+        lock_active_registrations().insert(stamp);
+        Self(stamp)
+    }
+}
+
+impl Drop for ActiveRegistration {
+    fn drop(&mut self) {
+        lock_active_registrations().remove(&self.0);
+    }
+}
+
+fn lock_active_registrations() -> MutexGuard<'static, HashSet<u64>> {
+    ACTIVE_REGISTRATIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn registration_is_active(stamp: u64) -> bool {
+    lock_active_registrations().contains(&stamp)
+}
+
+/// Returns a process-unique stamp for one registration attempt.
+pub(crate) fn next_registration_stamp() -> u64 {
+    static NEXT_STAMP: AtomicU64 = AtomicU64::new(1);
+    NEXT_STAMP.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Registers a native monitor for `shortcut` whose callback dispatches a
 /// `Pressed` event to the entry's handler and the plugin-wide handler.
 ///
-/// The callback looks the entry up in the shared store at event time, so it
-/// never holds a stale `RegisteredShortcut` and survives a same-id
-/// re-registration.
+/// The callback looks the entry up in the shared store at event time (matching
+/// the registration's `stamp`), so it never holds a stale
+/// `RegisteredShortcut` and ignores a same-id re-registration.
+///
+/// The native monitor only reports the triggered combination once and has no
+/// separate key-up callback. Matching the openharmony-ability plugin, no
+/// synthetic `Released` is emitted: handlers observe `Pressed` only.
 pub(crate) fn register_entry_monitor<R: Runtime>(
     app: &AppHandle<R>,
     shortcuts: &Arc<Mutex<HashMap<HotKeyId, RegisteredShortcut<R>>>>,
     global_handler: Option<Arc<HandlerFn<R>>>,
     shortcut: &Shortcut,
+    stamp: u64,
 ) -> std::result::Result<ShortcutMonitor, String> {
     let id = shortcut.id();
     let spec = shortcut.to_spec();
@@ -615,23 +788,22 @@ pub(crate) fn register_entry_monitor<R: Runtime>(
     ShortcutMonitor::register(&spec, move |_spec| {
         let entry = lock_shortcuts(&store)
             .get(&id)
+            .filter(|reg| reg.stamp == stamp)
             .map(|reg| (reg.handler.clone(), reg.shortcut.clone()));
 
         let Some((entry_handler, entry_shortcut)) = entry else {
             log::warn!("[global-shortcut] hotkey fired for unknown id={}", id);
             return;
         };
-        // The native monitor reports the triggered combination only (no
-        // press/release pair), so `Released` is never emitted on OHOS.
-        let event = ShortcutEvent {
+        let pressed = ShortcutEvent {
             id,
             state: ShortcutState::Pressed,
         };
         if let Some(handler) = &entry_handler {
-            handler(&app, &entry_shortcut, event.clone());
+            handler(&app, &entry_shortcut, pressed.clone());
         }
         if let Some(handler) = &global_handler {
-            handler(&app, &entry_shortcut, event);
+            handler(&app, &entry_shortcut, pressed);
         }
     })
 }
@@ -651,24 +823,82 @@ pub(crate) fn ohos_setup<R: Runtime>(
     let global_handler = handler.map(Arc::new);
     let shortcuts_store = Arc::new(Mutex::new(store));
 
-    for shortcut in &shortcuts {
-        let id = shortcut.id();
-        match register_entry_monitor(&app, &shortcuts_store, global_handler.clone(), shortcut) {
-            Ok(monitor) => {
-                lock_shortcuts(&shortcuts_store).insert(
-                    id,
-                    RegisteredShortcut {
-                        shortcut: shortcut.clone(),
-                        handler: None,
-                        monitor: Some(monitor),
-                    },
-                );
+    // Builder shortcuts are fire-and-forget, but they honor the same API-level
+    // gate as the command entry points: below API 14 log the gate error once
+    // and skip native registration instead of attempting a missing symbol.
+    if let Err(err) = ohos_require_hotkey_api("register") {
+        if !shortcuts.is_empty() {
+            log::error!(
+                "[global-shortcut] Skipping builder shortcuts: {}",
+                err
+            );
+        }
+    } else {
+        for shortcut in &shortcuts {
+            let id = shortcut.id();
+            let stamp = next_registration_stamp();
+            let active = ActiveRegistration::new(stamp);
+            // Insert before the native registration so the eventual native
+            // callback finds its entry once the hub slot is attached (same
+            // order as `register_internal_ohos`).
+            let previous = lock_shortcuts(&shortcuts_store).insert(
+                id,
+                RegisteredShortcut {
+                    shortcut: shortcut.clone(),
+                    handler: None,
+                    monitor: None,
+                    stamp,
+                },
+            );
+            match register_entry_monitor(
+                &app,
+                &shortcuts_store,
+                global_handler.clone(),
+                shortcut,
+                stamp,
+            ) {
+                Ok(monitor) => {
+                    let mut entries = lock_shortcuts(&shortcuts_store);
+                    match entries.get_mut(&id) {
+                        Some(entry) if entry.stamp == stamp => {
+                            entry.monitor = Some(monitor);
+                        }
+                        _ => {
+                            // Last writer wins: a newer registration or an
+                            // unregister replaced the entry while this monitor
+                            // was being created.
+                            log::info!(
+                                "[global-shortcut] OHOS id={} builder registration superseded before attach; dropping monitor",
+                                id
+                            );
+                            // `monitor` drops here, unregistering the native hotkey.
+                        }
+                    }
+                }
+                Err(e) => {
+                    // Clear this attempt's in-flight mark before the restore
+                    // check so a concurrent failed registration cannot see it
+                    // as still active and put back its monitor-less entry.
+                    drop(active);
+                    let mut entries = lock_shortcuts(&shortcuts_store);
+                    if entries.get(&id).is_some_and(|entry| entry.stamp == stamp) {
+                        let restore = previous.filter(|prev| {
+                            prev.monitor.is_some() || registration_is_active(prev.stamp)
+                        });
+                        if let Some(previous) = restore {
+                            entries.insert(id, previous);
+                        } else {
+                            entries.remove(&id);
+                        }
+                    }
+                    drop(entries);
+                    log::error!(
+                        "[global-shortcut] Failed to register builder shortcut {}: {}",
+                        shortcut.into_string(),
+                        e
+                    );
+                }
             }
-            Err(e) => log::error!(
-                "[global-shortcut] Failed to register builder shortcut {}: {}",
-                shortcut.into_string(),
-                e
-            ),
         }
     }
 

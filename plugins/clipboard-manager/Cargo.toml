@@ -19,7 +19,7 @@ linux = { level = "full", notes = "" }
 macos = { level = "full", notes = "" }
 android = { level = "partial", notes = "Only plain-text content support" }
 ios = { level = "partial", notes = "Only plain-text content support" }
-openharmony = { level = "partial", notes = "All six methods supported; read_text/read_image need the READ_PASTEBOARD permission (requested at runtime, degrades gracefully when denied)" }
+openharmony = { level = "partial", notes = "All six methods supported via the native OH_Pasteboard API (API 13+); read_text/read_image require ohos.permission.READ_PASTEBOARD declared in module.json5 with a signing-profile ACL and reject with an authorization error when the board hides its records, and with an API-level error below API 13 (see README)" }
 
 
 [build-dependencies]

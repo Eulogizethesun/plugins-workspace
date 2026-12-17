@@ -26,10 +26,9 @@ fn client() -> Result<WebviewClient> {
 
 /// Maps a bridge rejection reason to the frontend-facing error string.
 ///
-/// Mirrors the classification the former `openharmony-ability-plugin-screenshot`
-/// facade applied: an unknown controller id and a snapshot that could not be
-/// produced (retries exhausted / timeout) become stable short strings, anything
-/// else keeps the original message.
+/// Classifies the bridge rejection reason: an unknown controller id and a
+/// snapshot that could not be produced (retries exhausted / timeout) become
+/// stable short strings, anything else keeps the original message.
 fn map_reason(reason: &str) -> Error {
     let lower = reason.to_ascii_lowercase();
     if reason.contains("Unknown WebView controller") {

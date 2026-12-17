@@ -120,41 +120,34 @@ fn main() {
 ## OpenHarmony (OHOS) Platform Notes
 
 On HarmonyOS, `revealItemInDir` / `reveal_item_in_dir` (and the multi-path
-variants) open the parent directory with an **implicit** `startAbility` Want:
-`action: "ohos.want.action.viewData"` carrying the target in
-`want.parameters.fileUri` — a file-manager virtual URI
-(`file://docs/storage/Users/currentUser/<virtualName>/...`, where the
-public-directory prefix's top-level directory is mapped to a virtual name
-inside the URI value) — plus `want.parameters.external_storage_uuid = "LOCAL"`
-(the local disk id). No flags are set, and no bundle, ability, or module name
-is hardcoded: the system resolves the handler for the implicit Want.
-Consequences:
+variants) are supported on **2in1 / pc desktop devices only**. Other device
+types are rejected with a `reveal-in-dir is only supported on 2in1/pc desktop
+devices` error.
 
-- The resolved handler is not guaranteed to be the built-in file manager on
-  any given device. When no handler matches the Want, `startAbility` fails
-  with error `16000019` ("No matching ability is found") or `16000001` ("The
-  specified ability does not exist", both per `UIAbilityContext.d.ts`) and
-  the plugin surfaces a clear "reveal is not supported" error to the caller
-  — there is no fallback. A `16000011` failure ("The context does not
-  exist") is a destroyed calling context and surfaces as a context error,
-  not as "unsupported".
-- Resolution boundary (2026-11-25 2in1 device round, after the 2026-11-24
-  system update): when the implicit `viewData` Want matches several
-  handlers, the system AppSelector may surface an application picker
-  instead of going straight to the file manager; picking a non-file-manager
-  handler does not reveal anything. This is the platform's resolution
-  behavior and is disclosed rather than worked around by re-pinning a
-  vendor package.
-- Historical risk note (2026-08-28 2in1 device experiment): a bare
-  `viewData` + `file://` Want **without** the parameter contract above only
-  matched archive UTD types and silently opened the notepad handler instead
-  of a file manager; the `parameters.fileUri` + `external_storage_uuid`
-  parameter form is what routes the dispatch to the file manager.
+On supported devices, reveal starts an **explicit** `startAbility` Want
+targeting the built-in file manager:
+
+- `bundleName: "com.huawei.hmos.filemanager"`
+- `abilityName: "MainAbility"`
+- `moduleName: "pc"`
+- `want.parameters.fileUri`: a file-manager virtual URI
+  (`file://docs/storage/Users/currentUser/<virtualName>/...`, where the
+  public-directory prefix's top-level directory is mapped to a virtual name
+  inside the URI value)
+- `want.parameters.external_storage_uuid = "LOCAL"` (the local disk id)
+- no flags are set
+
+The plugin surfaces `startAbility` failures as
+`reveal-in-dir startAbility failed: ...`, and a calling context destroyed while
+the request is running as an ability-destroyed error.
+
+Consequences and limitations:
+
 - Only the parent directory is opened — OHOS has no API to highlight the item
   inside it. The multi-path variants reveal only the first path's parent.
 - App-sandbox paths (e.g. `appCacheDir()`, anything under `/data/storage/` or
   `/data/app/`) are rejected up front with a documented platform-limitation
-  error; the handler cannot open them.
+  error.
 - Only public directories under `/storage/media/100/local/files/<top>/...` or
   `/storage/Users/currentUser/...` can be revealed, where `<top>` maps to a
   virtual name inside the `fileUri` value (`docs`→`Documents`,

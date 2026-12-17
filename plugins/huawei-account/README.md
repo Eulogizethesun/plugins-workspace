@@ -2,7 +2,7 @@
 
 Huawei Account one-tap login via Account Kit for Tauri OpenHarmony apps.
 
-Returns `AccountInfo` (openId / unionId / authorizationCode; profile fields empty per design option A) for use in client identification and server-side validation.
+Returns `AccountInfo` (openId / unionId / authorizationCode / idToken when provided; profile fields empty per design option A) for use in client identification and server-side validation.
 
 | Platform | Supported |
 | -------- | --------- |
@@ -74,7 +74,7 @@ await logout()
 - **AGC configuration**: Register your app at [AppGallery Connect](https://developer.huawei.com/consumer/cn/agconnect/) with bundle name matching your app, obtain the OAuth2 `client_id`, and declare it in `module.json5` metadata. Download `agconnect-services.json` into `gen/ohos/entry_*/src/main/resources/rawfile/`.
 - **Signing**: Register your signing certificate SHA256 at AGC; it must match the HAP's actual signing certificate.
 - **Account Kit permission**: The one-tap login capability must be granted by AGC.
-- **Account Kit bridge**: Depends on `openharmony-ability` (account feature) which wraps `@kit.AccountKit`.
+- **Account Kit bridge**: Depends on `openharmony-ability-plugin-account` (packaged as `@ohos-rs/ability-plugin-account`), which wraps `@kit.AccountKit`.
 
 ## Error Handling
 
