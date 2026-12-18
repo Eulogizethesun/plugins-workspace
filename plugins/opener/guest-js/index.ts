@@ -81,15 +81,15 @@ export async function openPath(path: string, openWith?: string): Promise<void> {
  * #### Platform-specific:
  *
  * - **Android / iOS:** Unsupported.
- * - **HarmonyOS (OHOS):** Supported on 2in1/pc desktop devices only. Opens
- *   the parent directory via an explicit `startAbility` Want to the built-in
- *   file manager (`bundleName: "com.huawei.hmos.filemanager"`,
- *   `abilityName: "MainAbility"`, `moduleName: "pc"`, the directory URI as
- *   `fileUri`, `external_storage_uuid: "LOCAL"`, no flags). The item itself
- *   cannot be highlighted, app-sandbox and unmappable paths are rejected,
- *   `startAbility` failures are surfaced as errors, and other device types
- *   are rejected up front. See the README's "OpenHarmony (OHOS) Platform
- *   Notes" section.
+ * - **HarmonyOS (OHOS):** Opens the parent directory of the first path via
+ *   an implicit `startAbility` Want (`ohos.want.action.viewData`, no bundle,
+ *   ability or module is pinned so the system resolves the file manager; the
+ *   directory is passed as a file-manager virtual URI in `fileUri`, plus
+ *   `external_storage_uuid: "LOCAL"`, no flags). The item itself cannot be
+ *   highlighted, app-sandbox and unmappable paths are rejected, systems
+ *   without a matching handler report an explicit unsupported error, and
+ *   other `startAbility` failures are surfaced as errors. See the README's
+ *   "OpenHarmony (OHOS) Platform Notes" section.
  *
  * @example
  * ```typescript

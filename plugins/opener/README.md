@@ -120,16 +120,11 @@ fn main() {
 ## OpenHarmony (OHOS) Platform Notes
 
 On HarmonyOS, `revealItemInDir` / `reveal_item_in_dir` (and the multi-path
-variants) are supported on **2in1 / pc desktop devices only**. Other device
-types are rejected with a `reveal-in-dir is only supported on 2in1/pc desktop
-devices` error.
+variants) open the parent directory of the first path by starting an
+**implicit** `ohos.want.action.viewData` Want. No `bundleName`, `abilityName`
+or `moduleName` is pinned — the system resolves the handler:
 
-On supported devices, reveal starts an **explicit** `startAbility` Want
-targeting the built-in file manager:
-
-- `bundleName: "com.huawei.hmos.filemanager"`
-- `abilityName: "MainAbility"`
-- `moduleName: "pc"`
+- `action: "ohos.want.action.viewData"`
 - `want.parameters.fileUri`: a file-manager virtual URI
   (`file://docs/storage/Users/currentUser/<virtualName>/...`, where the
   public-directory prefix's top-level directory is mapped to a virtual name
@@ -137,7 +132,10 @@ targeting the built-in file manager:
 - `want.parameters.external_storage_uuid = "LOCAL"` (the local disk id)
 - no flags are set
 
-The plugin surfaces `startAbility` failures as
+Systems without an ability that handles this Want report an explicit
+unsupported error
+(`reveal-in-dir is unsupported on this system: no ability matches the implicit viewData Want (<code>)`).
+The plugin surfaces other `startAbility` failures as
 `reveal-in-dir startAbility failed: ...`, and a calling context destroyed while
 the request is running as an ability-destroyed error.
 
@@ -154,7 +152,7 @@ Consequences and limitations:
   `desktop`→`Desktop`, `download`→`Download`, `pictures`→`Images`,
   `music`/`audio`→`Music`, `videos`→`Videos`); other prefixes are rejected
   with a documented error. Only `docs`→`Documents` has been verified
-  end-to-end on a 2in1 desktop; the other virtual names are unverified.
+  end-to-end; the other virtual names are unverified.
 
 ## Contributing
 
