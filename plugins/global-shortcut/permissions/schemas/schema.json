@@ -326,18 +326,6 @@
           "markdownDescription": "Denies the register command without any pre-configured scope."
         },
         {
-          "description": "Enables the register_all command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-register-all",
-          "markdownDescription": "Enables the register_all command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the register_all command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-register-all",
-          "markdownDescription": "Denies the register_all command without any pre-configured scope."
-        },
-        {
           "description": "Enables the unregister command without any pre-configured scope.",
           "type": "string",
           "const": "allow-unregister",

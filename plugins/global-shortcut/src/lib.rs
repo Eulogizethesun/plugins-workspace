@@ -88,15 +88,21 @@ impl TryFrom<&str> for ShortcutWrapper {
 }
 
 struct RegisteredShortcut<R: Runtime> {
+    // Read by the desktop event dispatcher and by the OHOS native callback
+    // (compiled only with `api-14`).
+    #[cfg_attr(not(feature = "api-14"), allow(dead_code))]
     shortcut: Shortcut,
+    #[cfg_attr(not(feature = "api-14"), allow(dead_code))]
     handler: Option<Arc<HandlerFn<R>>>,
     /// OHOS: native hotkey monitor. Dropping it unregisters the hotkey; an
     /// explicit `unregister` moves it out to surface the native error.
     #[cfg(target_env = "ohos")]
     monitor: Option<ohos::ShortcutMonitor>,
-    /// OHOS: unique per-registration stamp so the attach/cleanup paths only
-    /// touch the entry they created, even if the same id was removed or
-    /// re-registered concurrently.
+    /// OHOS: unique per-registration stamp. Native callbacks only dispatch
+    /// while the stored entry still carries the stamp they were created with,
+    /// so a same-id re-registration silences the old monitor until it drops.
+    /// Store mutations are serialized by `ohos::lock_registration`, so the
+    /// stamp does not arbitrate concurrent store updates.
     #[cfg(target_env = "ohos")]
     stamp: u64,
 }
@@ -146,14 +152,23 @@ fn lock_shortcuts<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap()
 }
 
-/// Version gate for OHOS global shortcuts: the native
-/// `OH_Input_AddHotkeyMonitor` API is `@since 14`. Every
-/// register/unregister/query entry point checks this up front so a caller on
-/// an older image gets an immediate, descriptive error instead of a shortcut
-/// that silently never fires. `isRegistered` on <14 therefore rejects with
-/// this message instead of resolving a bool (on other platforms the command
-/// always answers with a bool).
-#[cfg(target_env = "ohos")]
+/// Gate for OHOS global shortcut operations.
+///
+/// The native `OH_Input_AddHotkeyMonitor` API is `@since 14` and the
+/// OpenHarmony musl loader resolves undefined symbols eagerly at load time.
+/// The plugin therefore links the native backend only when built with the
+/// Cargo feature `api-14` (which enables `ohos-multi-modal-input-binding`'s
+/// `api-14` feature):
+///
+/// - with `api-14`, the build must target API 14+. Every
+///   register/unregister/query entry point checks the runtime SDK level up
+///   front so a caller on an older image gets an immediate, descriptive error
+///   instead of a shortcut that silently never fires. `isRegistered` on <14
+///   therefore rejects with this message instead of resolving a bool (on
+///   other platforms the command always answers with a bool).
+/// - without `api-14`, the library loads on API 12/13 devices and every entry
+///   point returns an error naming the feature.
+#[cfg(all(target_env = "ohos", feature = "api-14"))]
 pub(crate) fn ohos_require_hotkey_api(op: &str) -> Result<()> {
     use openharmony_ability::version;
 
@@ -165,6 +180,16 @@ pub(crate) fn ohos_require_hotkey_api(op: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Rejects every entry point in builds without the `api-14` Cargo feature.
+#[cfg(all(target_env = "ohos", not(feature = "api-14")))]
+pub(crate) fn ohos_require_hotkey_api(op: &str) -> Result<()> {
+    Err(Error::GlobalHotkey(format!(
+        "{op} requires the `api-14` Cargo feature on OpenHarmony: global shortcuts link \
+         OH_Input_AddHotkeyMonitor (API 14+), which the loader resolves at load time; enable \
+         `tauri-plugin-global-shortcut/api-14` only in builds whose minimum API level is 14 or higher"
+    )))
 }
 
 impl<R: Runtime> GlobalShortcut<R> {
@@ -200,8 +225,11 @@ impl<R: Runtime> GlobalShortcut<R> {
         handler: Option<Arc<HandlerFn<R>>>,
     ) -> Result<()> {
         let id = shortcut.id();
+        // Hold the registration lock across the store insert, the native
+        // monitor creation and the rollback/attach decision so concurrent
+        // store mutations cannot interleave with this attempt.
+        let _registration = ohos::lock_registration();
         let stamp = ohos::next_registration_stamp();
-        let active = ohos::ActiveRegistration::new(stamp);
         // Insert before the native registration so the eventual native
         // callback finds its handler once the hub slot is attached; an event
         // delivered before attach sees no live slot and is dropped. If the
@@ -225,20 +253,15 @@ impl<R: Runtime> GlobalShortcut<R> {
         ) {
             Ok(monitor) => monitor,
             Err(e) => {
-                // Clear this attempt's in-flight mark before deciding whether
-                // to restore the predecessor: a peer whose registration fails
-                // after this point must not see this failed attempt as still
-                // active and resurrect its monitor-less entry.
-                drop(active);
+                // Serialized by `_registration`: no peer can have replaced the
+                // entry since the insert above, so restoring the predecessor
+                // or removing the entry is the exact inverse of the insert.
                 let mut shortcuts = lock_shortcuts(&self.shortcuts);
                 if shortcuts
                     .get(&id)
                     .is_some_and(|entry| entry.stamp == stamp)
                 {
-                    let restore = previous.filter(|prev| {
-                        prev.monitor.is_some() || ohos::registration_is_active(prev.stamp)
-                    });
-                    if let Some(previous) = restore {
+                    if let Some(previous) = previous {
                         shortcuts.insert(id, previous);
                     } else {
                         shortcuts.remove(&id);
@@ -247,9 +270,9 @@ impl<R: Runtime> GlobalShortcut<R> {
                 return Err(Error::GlobalHotkey(e));
             }
         };
-        // Attach only to the entry this registration created. If it was
-        // unregistered or replaced in the meantime, the monitor is dropped
-        // here, which unregisters the hotkey.
+        // Attach to the entry this registration created. The registration
+        // lock keeps the entry present with this stamp; the stamp check stays
+        // defensive.
         let mut monitor = Some(monitor);
         let mut attached = false;
         if let Some(entry) = lock_shortcuts(&self.shortcuts).get_mut(&id) {
@@ -383,10 +406,10 @@ impl<R: Runtime> GlobalShortcut<R> {
 
         #[cfg(target_env = "ohos")]
         {
-            // Remove the local entry first: an in-flight registration for this
-            // id that attaches afterwards sees the entry missing (or a newer
-            // stamp) and drops its monitor. Then surface the native error, if
-            // any.
+            // Hold the registration lock so no registration for this id can
+            // interleave with removing the entry and unregistering its
+            // monitor. Then surface the native error, if any.
+            let _registration = ohos::lock_registration();
             let entry = lock_shortcuts(&self.shortcuts).remove(&shortcut.id());
             if let Some(RegisteredShortcut {
                 monitor: Some(monitor),
@@ -428,6 +451,9 @@ impl<R: Runtime> GlobalShortcut<R> {
             // Same semantics as `unregister`, batched: remove every local
             // entry first, then unregister the native monitors and report
             // the first native failure after the whole batch is processed.
+            // The registration lock keeps the whole batch atomic with respect
+            // to register/unregister.
+            let _registration = ohos::lock_registration();
             let mut monitors = Vec::new();
             {
                 let mut shortcuts = lock_shortcuts(&self.shortcuts);
@@ -467,6 +493,11 @@ impl<R: Runtime> GlobalShortcut<R> {
     pub fn unregister_all(&self) -> Result<()> {
         #[cfg(target_env = "ohos")]
         ohos_require_hotkey_api("unregisterAll")?;
+
+        // OHOS: serialize with registrations so the drain cannot interleave
+        // with an in-flight register/rollback; held until the function returns.
+        #[cfg(target_env = "ohos")]
+        let _registration = ohos::lock_registration();
 
         let mut shortcuts = lock_shortcuts(&self.shortcuts);
         let hotkeys = std::mem::take(&mut *shortcuts);

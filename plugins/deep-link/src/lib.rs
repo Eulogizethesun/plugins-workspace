@@ -315,10 +315,11 @@ mod imp {
         /// ## Platform-specific:
         ///
         /// - **OpenHarmony**: Behaves exactly like [`get_current`](Self::get_current).
-        ///   Since the native window architecture unified all of the app's
-        ///   windows into one UIAbility session (each extra window is a
-        ///   `WindowAbility` inside the same ability instance), there is no
-        ///   per-window want state anymore: `want.uri` is captured once per
+        ///   Extra windows are separate `NativeWindowAbility` instances
+        ///   (declared `launchType: multiton`); they run no plugin lifecycle
+        ///   and own no bridge or want session, so only the main
+        ///   `EntryAbility` owns the plugin session. There is therefore no
+        ///   per-window want state: `want.uri` is captured once per
         ///   application session, and the cold-start URI is lazily taken by
         ///   whichever window queries first. `window` is ignored.
         /// - **All other platforms**: Behaves like [`get_current`](Self::get_current);

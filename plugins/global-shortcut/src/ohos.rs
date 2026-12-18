@@ -17,12 +17,25 @@
 //!   `ShortcutState`)
 //! - the native monitor wrapper and the shortcut-event dispatcher
 //! - the plugin setup (`ohos_setup`) invoked by `Builder::build`
+//!
+//! The native layer is compiled only when the crate's `api-14` Cargo feature
+//! is enabled (it turns on `ohos-multi-modal-input-binding`'s `api-14`
+//! feature). OpenHarmony's musl loader resolves undefined symbols eagerly
+//! when the library loads, so a build referencing `OH_Input_AddHotkeyMonitor`
+//! (`@since 14`) would fail to load on API 12/13 devices. Without the feature
+//! this module still compiles — shortcut types, parsing and error reporting
+//! stay available — and every shortcut operation returns an error naming the
+//! feature.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(feature = "api-14")]
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+#[cfg(feature = "api-14")]
+use std::sync::LazyLock;
+use std::sync::{Arc, Mutex, MutexGuard};
 
+#[cfg(feature = "api-14")]
 use ohos_multi_modal_input_binding::sys::{self, Input_Hotkey};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
@@ -52,7 +65,19 @@ pub enum Modifiers {
 }
 
 impl Modifiers {
+    /// OHOS modifier name, kept as a compatibility alias for the previous
+    /// bridge-backed backend (pairs with [`Code::to_ohos_name`]).
+    pub fn to_ohos_name(&self) -> &'static str {
+        match self {
+            Modifiers::CONTROL => "Control",
+            Modifiers::ALT => "Alt",
+            Modifiers::SHIFT => "Shift",
+            Modifiers::SUPER => "Super",
+        }
+    }
+
     /// OHOS `Input_KeyCode` for the left-hand key of this modifier.
+    #[cfg(feature = "api-14")]
     fn key_code(&self) -> i32 {
         match self {
             Modifiers::CONTROL => 2072, // KEYCODE_CTRL_LEFT
@@ -84,6 +109,8 @@ impl Modifiers {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Code {
     name: String,
+    /// OHOS `Input_KeyCode`, consumed only by the native layer (`api-14`).
+    #[cfg(feature = "api-14")]
     key_code: i32,
 }
 
@@ -92,6 +119,7 @@ impl Code {
         &self.name
     }
 
+    #[cfg(feature = "api-14")]
     fn key_code(&self) -> i32 {
         self.key_code
     }
@@ -104,11 +132,22 @@ impl Code {
         // shortcuts authored as "Ctrl+KeyA" / "Ctrl+Digit1" / "Ctrl+a"
         // (valid on desktop) resolve to the OHOS-accepted "A" / "1" / "A".
         let normalized = normalize_key_name(name);
-        let key_code = key_code_for_name(&normalized)?;
-        Some(Code {
+        #[cfg(feature = "api-14")]
+        let code = Code {
+            key_code: key_code_for_name(&normalized)?,
             name: normalized,
-            key_code,
-        })
+        };
+        #[cfg(not(feature = "api-14"))]
+        let code = {
+            // Without the native layer the key code is not stored, but the
+            // name is still validated so parsing rejects the same keys in
+            // both builds.
+            if key_code_for_name(&normalized).is_none() {
+                return None;
+            }
+            Code { name: normalized }
+        };
+        Some(code)
     }
 }
 
@@ -255,6 +294,7 @@ impl Shortcut {
     }
 
     /// Converts this shortcut into the native monitor description.
+    #[cfg(feature = "api-14")]
     fn to_spec(&self) -> HotkeySpec {
         HotkeySpec::new(
             self.modifiers.iter().map(|m| m.key_code()).collect(),
@@ -349,12 +389,14 @@ impl std::error::Error for HotKeyParseError {}
 /// preallocated buffer. The binding passes NULL, so its trampoline swallows
 /// every event. This layer registers the monitor and parses the triggered
 /// combination itself so delivery works.
+#[cfg(feature = "api-14")]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct HotkeySpec {
     pub(crate) pre_keys: Vec<i32>,
     pub(crate) final_key: i32,
 }
 
+#[cfg(feature = "api-14")]
 impl HotkeySpec {
     fn new(mut pre_keys: Vec<i32>, final_key: i32) -> Self {
         pre_keys.sort_unstable();
@@ -366,9 +408,11 @@ impl HotkeySpec {
     }
 }
 
+#[cfg(feature = "api-14")]
 type HotkeyCallback = Arc<dyn Fn(&HotkeySpec) + Send + Sync + 'static>;
 
 /// Owned native hotkey object. Kept alive while its monitor is registered.
+#[cfg(feature = "api-14")]
 struct OwnedHotkey(NonNull<Input_Hotkey>);
 
 // SAFETY: each `OwnedHotkey` has a single owner at a time: the creating thread
@@ -379,8 +423,10 @@ struct OwnedHotkey(NonNull<Input_Hotkey>);
 // while the monitor is registered. Destruction only happens after removal:
 // attach-failure paths remove it on the creating thread, and when native
 // removal fails the object is forgotten (leaked) instead of destroyed.
+#[cfg(feature = "api-14")]
 unsafe impl Send for OwnedHotkey {}
 
+#[cfg(feature = "api-14")]
 impl OwnedHotkey {
     fn from_spec(spec: &HotkeySpec) -> std::result::Result<Self, String> {
         let len =
@@ -413,6 +459,7 @@ impl OwnedHotkey {
     }
 }
 
+#[cfg(feature = "api-14")]
 impl Drop for OwnedHotkey {
     fn drop(&mut self) {
         let mut raw = self.0.as_ptr();
@@ -420,6 +467,7 @@ impl Drop for OwnedHotkey {
     }
 }
 
+#[cfg(feature = "api-14")]
 enum SlotState {
     /// Native monitor creation is in flight; the creating thread owns it.
     Creating,
@@ -429,21 +477,25 @@ enum SlotState {
     Removing,
 }
 
+#[cfg(feature = "api-14")]
 struct HotkeySlot {
     state: SlotState,
     subscribers: Vec<(u64, HotkeyCallback)>,
 }
 
+#[cfg(feature = "api-14")]
 struct HotkeyHub {
     next_token: u64,
     slots: HashMap<HotkeySpec, HotkeySlot>,
 }
 
+#[cfg(feature = "api-14")]
 enum DetachedHotkey {
     Done,
     Remove(Option<OwnedHotkey>),
 }
 
+#[cfg(feature = "api-14")]
 static HOTKEY_HUB: LazyLock<Mutex<HotkeyHub>> = LazyLock::new(|| {
     Mutex::new(HotkeyHub {
         next_token: 1,
@@ -451,6 +503,7 @@ static HOTKEY_HUB: LazyLock<Mutex<HotkeyHub>> = LazyLock::new(|| {
     })
 });
 
+#[cfg(feature = "api-14")]
 fn lock_hotkey_hub() -> MutexGuard<'static, HotkeyHub> {
     match HOTKEY_HUB.lock() {
         Ok(guard) => guard,
@@ -458,6 +511,7 @@ fn lock_hotkey_hub() -> MutexGuard<'static, HotkeyHub> {
     }
 }
 
+#[cfg(feature = "api-14")]
 impl HotkeyHub {
     /// Adds the subscriber under the hub lock and reports whether this thread
     /// must create the native monitor. Concurrent state changes for the same
@@ -568,6 +622,7 @@ impl HotkeyHub {
 /// NDK dereferences each entry as `*preKeys[index++]`) and rejects a NULL
 /// array with 401. A small stack array is provided — OHOS hotkeys carry at
 /// most a handful of modifiers.
+#[cfg(feature = "api-14")]
 unsafe fn read_hotkey(raw: *const Input_Hotkey) -> Option<HotkeySpec> {
     if raw.is_null() {
         return None;
@@ -598,6 +653,7 @@ unsafe fn read_hotkey(raw: *const Input_Hotkey) -> Option<HotkeySpec> {
     }
 }
 
+#[cfg(feature = "api-14")]
 unsafe extern "C" fn native_hotkey_trampoline(raw: *mut Input_Hotkey) {
     let Some(spec) = (unsafe { read_hotkey(raw) }) else {
         log::warn!("[global-shortcut] failed to read the triggered hotkey");
@@ -616,11 +672,13 @@ unsafe extern "C" fn native_hotkey_trampoline(raw: *mut Input_Hotkey) {
 
 /// Native hotkey monitor. Dropping it unregisters the hotkey once no other
 /// subscriber remains for the same combination.
+#[cfg(feature = "api-14")]
 pub(crate) struct ShortcutMonitor {
     spec: HotkeySpec,
     token: Option<u64>,
 }
 
+#[cfg(feature = "api-14")]
 impl ShortcutMonitor {
     fn register<F>(spec: &HotkeySpec, callback: F) -> std::result::Result<Self, String>
     where
@@ -711,9 +769,23 @@ impl ShortcutMonitor {
     }
 }
 
+#[cfg(feature = "api-14")]
 impl Drop for ShortcutMonitor {
     fn drop(&mut self) {
         let _ = self.unregister_inner();
+    }
+}
+
+/// Stand-in for builds without the `api-14` feature: the native layer is not
+/// compiled, so no monitor can exist. Every entry point rejects the operation
+/// before reaching this type.
+#[cfg(not(feature = "api-14"))]
+pub(crate) struct ShortcutMonitor;
+
+#[cfg(not(feature = "api-14"))]
+impl ShortcutMonitor {
+    pub(crate) fn unregister(self) -> std::result::Result<(), String> {
+        Ok(())
     }
 }
 
@@ -724,38 +796,23 @@ pub(crate) fn lock_shortcuts<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Registration stamps whose attempt is still in flight. A failed registration
-/// only restores its superseded predecessor while that predecessor still has a
-/// monitor or is itself in flight, and clears its own stamp before that check
-/// so a peer failing afterwards cannot resurrect the failed attempt as a
-/// monitor-less ghost entry. This avoids serializing native calls under a
-/// lock.
-static ACTIVE_REGISTRATIONS: LazyLock<Mutex<HashSet<u64>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Serializes shortcut store mutations (register / unregister /
+/// unregisterAll and the builder setup loop) so the store update, the native
+/// monitor creation and the rollback/attach decision for one shortcut run in
+/// one critical section. Without this, two concurrent registrations for the
+/// same id could interleave their insert / native-create / rollback steps and
+/// drop a live monitor whose predecessor entry was already superseded (see
+/// `registration_model_tests`). Hotkey callbacks never take this lock — they
+/// only read the store and the hub — so a handler invoked from the native
+/// callback cannot deadlock against a mutation.
+static REGISTRATION_LOCK: Mutex<()> = Mutex::new(());
 
-pub(crate) struct ActiveRegistration(u64);
-
-impl ActiveRegistration {
-    pub(crate) fn new(stamp: u64) -> Self {
-        lock_active_registrations().insert(stamp);
-        Self(stamp)
-    }
-}
-
-impl Drop for ActiveRegistration {
-    fn drop(&mut self) {
-        lock_active_registrations().remove(&self.0);
-    }
-}
-
-fn lock_active_registrations() -> MutexGuard<'static, HashSet<u64>> {
-    ACTIVE_REGISTRATIONS
+/// Locks [`REGISTRATION_LOCK`], recovering from poisoning like
+/// [`lock_shortcuts`].
+pub(crate) fn lock_registration() -> MutexGuard<'static, ()> {
+    REGISTRATION_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-pub(crate) fn registration_is_active(stamp: u64) -> bool {
-    lock_active_registrations().contains(&stamp)
 }
 
 /// Returns a process-unique stamp for one registration attempt.
@@ -774,6 +831,7 @@ pub(crate) fn next_registration_stamp() -> u64 {
 /// The native monitor only reports the triggered combination once and has no
 /// separate key-up callback. Matching the openharmony-ability plugin, no
 /// synthetic `Released` is emitted: handlers observe `Pressed` only.
+#[cfg(feature = "api-14")]
 pub(crate) fn register_entry_monitor<R: Runtime>(
     app: &AppHandle<R>,
     shortcuts: &Arc<Mutex<HashMap<HotKeyId, RegisteredShortcut<R>>>>,
@@ -808,6 +866,252 @@ pub(crate) fn register_entry_monitor<R: Runtime>(
     })
 }
 
+/// Rejects native registration in builds without the `api-14` feature. The
+/// entry points reject earlier through `ohos_require_hotkey_api`; this stub
+/// keeps the module compiling without the native layer.
+#[cfg(not(feature = "api-14"))]
+pub(crate) fn register_entry_monitor<R: Runtime>(
+    _app: &AppHandle<R>,
+    _shortcuts: &Arc<Mutex<HashMap<HotKeyId, RegisteredShortcut<R>>>>,
+    _global_handler: Option<Arc<HandlerFn<R>>>,
+    _shortcut: &Shortcut,
+    _stamp: u64,
+) -> std::result::Result<ShortcutMonitor, String> {
+    Err(
+        "OpenHarmony global shortcuts require the `api-14` Cargo feature \
+         (OH_Input_AddHotkeyMonitor is API 14+)"
+            .to_string(),
+    )
+}
+
+#[cfg(test)]
+mod registration_model_tests {
+    //! Model-based tests for the serialized registration protocol.
+    //!
+    //! `register_internal_ohos`, `unregister`, `unregister_all` and the
+    //! builder setup loop hold `REGISTRATION_LOCK` across the store update,
+    //! the native monitor call and the rollback/attach decision. The model
+    //! below mirrors those steps against a store map and a set of live native
+    //! monitors; every observable state is a sequential composition of whole
+    //! operations, so enumerating operation sequences checks the protocol.
+
+    use std::collections::{BTreeMap, BTreeSet};
+
+    const IDS: [u32; 2] = [1, 2];
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Entry {
+        stamp: u64,
+        monitor: Option<u64>,
+    }
+
+    #[derive(Clone)]
+    struct World {
+        store: BTreeMap<u32, Entry>,
+        native: BTreeSet<u64>,
+        next_stamp: u64,
+        next_monitor: u64,
+    }
+
+    impl World {
+        fn new() -> Self {
+            Self {
+                store: BTreeMap::new(),
+                native: BTreeSet::new(),
+                next_stamp: 1,
+                next_monitor: 1,
+            }
+        }
+
+        /// Mirrors `register_internal_ohos` under `REGISTRATION_LOCK`.
+        fn register(&mut self, id: u32, native_ok: bool) -> std::result::Result<(), ()> {
+            let stamp = self.next_stamp;
+            self.next_stamp += 1;
+            let previous = self.store.insert(id, Entry { stamp, monitor: None });
+            if !native_ok {
+                // Error path: rollback is the exact inverse of the insert.
+                if self.store.get(&id).is_some_and(|entry| entry.stamp == stamp) {
+                    match previous {
+                        Some(previous) => {
+                            self.store.insert(id, previous);
+                        }
+                        None => {
+                            self.store.remove(&id);
+                        }
+                    }
+                }
+                return Err(());
+            }
+            // Success path: attach the new monitor, then drop the previous
+            // entry, which unregisters its monitor.
+            let token = self.next_monitor;
+            self.next_monitor += 1;
+            self.native.insert(token);
+            let attached = match self.store.get_mut(&id) {
+                Some(entry) if entry.stamp == stamp => {
+                    entry.monitor = Some(token);
+                    true
+                }
+                _ => false,
+            };
+            if !attached {
+                self.native.remove(&token);
+                return Ok(());
+            }
+            if let Some(previous) = previous {
+                if let Some(token) = previous.monitor {
+                    self.native.remove(&token);
+                }
+            }
+            Ok(())
+        }
+
+        /// Mirrors `unregister` under `REGISTRATION_LOCK`.
+        fn unregister(&mut self, id: u32) {
+            if let Some(entry) = self.store.remove(&id) {
+                if let Some(token) = entry.monitor {
+                    self.native.remove(&token);
+                }
+            }
+        }
+
+        /// Mirrors `unregister_all` under `REGISTRATION_LOCK`.
+        fn unregister_all(&mut self) {
+            for entry in std::mem::take(&mut self.store).into_values() {
+                if let Some(token) = entry.monitor {
+                    self.native.remove(&token);
+                }
+            }
+        }
+
+        fn monitor(&self, id: u32) -> Option<u64> {
+            self.store.get(&id).and_then(|entry| entry.monitor)
+        }
+
+        /// Invariant: every stored entry owns exactly one live native monitor
+        /// and no native monitor outlives its store entry.
+        fn assert_consistent(&self) {
+            let attached: BTreeSet<u64> = self
+                .store
+                .values()
+                .filter_map(|entry| entry.monitor)
+                .collect();
+            assert_eq!(
+                attached.len(),
+                self.store.len(),
+                "store entry without a live monitor: {:?}",
+                self.store
+            );
+            assert_eq!(
+                attached, self.native,
+                "native monitors out of sync with the store"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_registration_restores_live_predecessor() {
+        let mut world = World::new();
+        world.register(1, true).unwrap();
+        let original = world.monitor(1);
+        assert!(original.is_some());
+
+        // Two consecutive failures after a live entry: each restores the same
+        // live entry, so the predecessor's monitor is never dropped.
+        assert!(world.register(1, false).is_err());
+        world.assert_consistent();
+        assert_eq!(world.monitor(1), original);
+        assert!(world.register(1, false).is_err());
+        world.assert_consistent();
+        assert_eq!(world.monitor(1), original);
+        assert_eq!(world.native.len(), 1);
+    }
+
+    #[test]
+    fn failed_registration_on_empty_store_leaves_no_ghost() {
+        let mut world = World::new();
+        assert!(world.register(1, false).is_err());
+        world.assert_consistent();
+        assert!(world.store.is_empty());
+        assert!(world.native.is_empty());
+    }
+
+    #[test]
+    fn successful_reregistration_replaces_old_monitor() {
+        let mut world = World::new();
+        world.register(1, true).unwrap();
+        let first = world.monitor(1);
+        world.register(1, true).unwrap();
+        let second = world.monitor(1);
+        assert!(second.is_some());
+        assert_ne!(first, second);
+        world.assert_consistent();
+        // A failed re-registration keeps the newest live monitor.
+        assert!(world.register(1, false).is_err());
+        assert_eq!(world.monitor(1), second);
+        world.assert_consistent();
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Register(u32, bool),
+        Unregister(u32),
+        UnregisterAll,
+    }
+
+    fn all_ops() -> Vec<Op> {
+        let mut ops = Vec::new();
+        for id in IDS {
+            ops.push(Op::Register(id, true));
+            ops.push(Op::Register(id, false));
+            ops.push(Op::Unregister(id));
+        }
+        ops.push(Op::UnregisterAll);
+        ops
+    }
+
+    fn apply(world: &mut World, op: Op) -> std::result::Result<(), ()> {
+        match op {
+            Op::Register(id, native_ok) => world.register(id, native_ok),
+            Op::Unregister(id) => {
+                world.unregister(id);
+                Ok(())
+            }
+            Op::UnregisterAll => {
+                world.unregister_all();
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn every_short_operation_sequence_keeps_store_and_monitors_consistent() {
+        fn walk(world: &World, ops: &[Op], depth: usize) {
+            if depth == 0 {
+                return;
+            }
+            for op in ops {
+                let mut next = world.clone();
+                let result = apply(&mut next, *op);
+                next.assert_consistent();
+                if let Op::Register(_, false) = op {
+                    assert!(result.is_err());
+                    assert_eq!(
+                        next.store, world.store,
+                        "failed registration changed the store: {op:?}"
+                    );
+                    assert_eq!(
+                        next.native, world.native,
+                        "failed registration changed native monitors: {op:?}"
+                    );
+                }
+                walk(&next, ops, depth - 1);
+            }
+        }
+        walk(&World::new(), &all_ops(), 4);
+    }
+}
+
 // ─── Plugin setup ───────────────────────────────────────────────────────────
 
 /// OHOS backend setup: register every builder shortcut natively and manage the
@@ -836,8 +1140,10 @@ pub(crate) fn ohos_setup<R: Runtime>(
     } else {
         for shortcut in &shortcuts {
             let id = shortcut.id();
+            // Serialize with command-path mutations: the insert, native
+            // registration and rollback/attach run as one critical section.
+            let _registration = lock_registration();
             let stamp = next_registration_stamp();
-            let active = ActiveRegistration::new(stamp);
             // Insert before the native registration so the eventual native
             // callback finds its entry once the hub slot is attached (same
             // order as `register_internal_ohos`).
@@ -876,16 +1182,11 @@ pub(crate) fn ohos_setup<R: Runtime>(
                     }
                 }
                 Err(e) => {
-                    // Clear this attempt's in-flight mark before the restore
-                    // check so a concurrent failed registration cannot see it
-                    // as still active and put back its monitor-less entry.
-                    drop(active);
+                    // Serialized by `_registration`: restoring the predecessor
+                    // or removing the entry is the exact inverse of the insert.
                     let mut entries = lock_shortcuts(&shortcuts_store);
                     if entries.get(&id).is_some_and(|entry| entry.stamp == stamp) {
-                        let restore = previous.filter(|prev| {
-                            prev.monitor.is_some() || registration_is_active(prev.stamp)
-                        });
-                        if let Some(previous) = restore {
+                        if let Some(previous) = previous {
                             entries.insert(id, previous);
                         } else {
                             entries.remove(&id);
