@@ -156,9 +156,12 @@ mod imp {
 
         /// Per-window variant of [`Self::get_current`], which the `getCurrent`
         /// command routes through. There is no per-window deep-link state on
-        /// any platform: OpenHarmony runs one UIAbility session per app, and
-        /// Android has no multi-instance semantics either, so `window` is
-        /// ignored and this delegates to the app-level [`Self::get_current`].
+        /// any platform: on OpenHarmony only the main EntryAbility owns the
+        /// plugin / want session (extra windows either stay sub-windows of
+        /// that EntryAbility or are separate multiton `NativeWindowAbility`
+        /// instances that run no plugin lifecycle), and Android has no
+        /// multi-instance semantics either, so `window` is ignored and this
+        /// delegates to the app-level [`Self::get_current`].
         pub fn get_current_for_window(
             &self,
             _window: &tauri::Window<R>,
@@ -315,8 +318,9 @@ mod imp {
         /// ## Platform-specific:
         ///
         /// - **OpenHarmony**: Behaves exactly like [`get_current`](Self::get_current).
-        ///   Extra windows are separate `NativeWindowAbility` instances
-        ///   (declared `launchType: multiton`); they run no plugin lifecycle
+        ///   Extra windows either stay sub-windows of the main
+        ///   `EntryAbility` or are separate `NativeWindowAbility` instances
+        ///   (declared `launchType: multiton`) that run no plugin lifecycle
         ///   and own no bridge or want session, so only the main
         ///   `EntryAbility` owns the plugin session. There is therefore no
         ///   per-window want state: `want.uri` is captured once per

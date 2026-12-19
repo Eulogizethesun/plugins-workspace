@@ -12,8 +12,11 @@ pub(crate) async fn get_current<R: Runtime>(
     window: Window<R>,
     deep_link: State<'_, DeepLink<R>>,
 ) -> Result<Option<Vec<url::Url>>> {
-    // OpenHarmony: all windows share one UIAbility session, so this resolves
-    // to the same app-level want URI as the primary window.
+    // OpenHarmony: only the main EntryAbility owns the plugin / want session;
+    // extra windows either remain sub-windows of that EntryAbility or are
+    // separate multiton NativeWindowAbility instances that run no plugin
+    // lifecycle, so `window` does not identify a per-window deep-link state
+    // and this resolves the app-level want URI.
     deep_link.get_current_for_window(&window)
 }
 
