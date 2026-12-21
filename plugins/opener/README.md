@@ -121,10 +121,13 @@ fn main() {
 
 On HarmonyOS, `revealItemInDir` / `reveal_item_in_dir` (and the multi-path
 variants) open the parent directory of the first path by starting an
-**implicit** `ohos.want.action.viewData` Want. No `bundleName`, `abilityName`
+**implicit** `ohos.want.action.viewData` Want targeting the system file
+manager's `filemanager://openDirectory` skill. No `bundleName`, `abilityName`
 or `moduleName` is pinned — the system resolves the handler:
 
 - `action: "ohos.want.action.viewData"`
+- `uri: "filemanager://openDirectory"` (selects the file manager's
+  directory-open skill instead of unrelated empty-URI viewData handlers)
 - `want.parameters.fileUri`: a file-manager virtual URI
   (`file://docs/storage/Users/currentUser/<virtualName>/...`, where the
   public-directory prefix's top-level directory is mapped to a virtual name
@@ -134,10 +137,13 @@ or `moduleName` is pinned — the system resolves the handler:
 
 Systems without an ability that handles this Want report an explicit
 unsupported error
-(`reveal-in-dir is unsupported on this system: no ability matches the implicit viewData Want (<code>)`).
-The plugin surfaces other `startAbility` failures as
-`reveal-in-dir startAbility failed: ...`, and a calling context destroyed while
-the request is running as an ability-destroyed error.
+(`reveal-in-dir is unsupported on this system: no ability matches the implicit filemanager://openDirectory viewData Want (16000019)`,
+or the `16000001` (resolved file-manager ability does not exist) and `801`
+(capability not supported) variants). A calling context that is no longer
+valid while the request is running is reported as
+`reveal-in-dir failed: the calling ability context is no longer valid (<code>)`
+(`16000011` or `16200001`), and other `startAbility` failures are surfaced as
+`reveal-in-dir startAbility failed: ...`.
 
 Consequences and limitations:
 

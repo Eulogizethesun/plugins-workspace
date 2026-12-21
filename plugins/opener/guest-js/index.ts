@@ -82,9 +82,10 @@ export async function openPath(path: string, openWith?: string): Promise<void> {
  *
  * - **Android / iOS:** Unsupported.
  * - **HarmonyOS (OHOS):** Opens the parent directory of the first path via
- *   an implicit `startAbility` Want (`ohos.want.action.viewData`, no bundle,
- *   ability or module is pinned so the system resolves the file manager; the
- *   directory is passed as a file-manager virtual URI in `fileUri`, plus
+ *   an implicit `startAbility` Want (`ohos.want.action.viewData` with
+ *   `uri: "filemanager://openDirectory"`, no bundle, ability or module is
+ *   pinned so the system resolves the file manager; the directory is passed
+ *   as a file-manager virtual URI in `fileUri`, plus
  *   `external_storage_uuid: "LOCAL"`, no flags). The item itself cannot be
  *   highlighted, app-sandbox and unmappable paths are rejected, systems
  *   without a matching handler report an explicit unsupported error, and
