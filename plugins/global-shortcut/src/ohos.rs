@@ -30,7 +30,6 @@
 use std::collections::HashMap;
 #[cfg(feature = "api-14")]
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "api-14")]
 use std::sync::LazyLock;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -40,6 +39,7 @@ use ohos_multi_modal_input_binding::sys::{self, Input_Hotkey};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
 
+use crate::registration::{self, RegisterOutcome};
 use crate::{ohos_require_hotkey_api, GlobalShortcut, HandlerFn, HotKeyId, RegisteredShortcut};
 
 // ─── Shortcut types (drop-in for the global_hotkey re-exports) ──────────────
@@ -791,39 +791,10 @@ impl ShortcutMonitor {
 
 /// Locks the shortcuts store. OHOS recovers from a poisoned lock (a panicking
 /// hotkey callback must not permanently break shortcut registration); other
-/// platforms keep the upstream panicking `unwrap` semantics.
+/// platforms keep the upstream panicking `unwrap` semantics. The registration
+/// protocol itself lives in `crate::registration` (shared with host tests).
 pub(crate) fn lock_shortcuts<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Serializes shortcut store mutations (register / unregister /
-/// unregisterAll and the builder setup loop) so the store update, the native
-/// monitor creation and the rollback/attach decision for one shortcut run in
-/// one critical section. Without this, two concurrent registrations for the
-/// same id could interleave their insert / native-create / rollback steps and
-/// drop a live monitor whose predecessor entry was already superseded (see
-/// `registration_model_tests` in lib.rs).
-///
-/// The native hotkey callback path itself does not hold this lock: it only
-/// reads the store and the hub while dispatching. A user handler invoked from
-/// that callback still may call public registration APIs (`register`,
-/// `unregister`, `unregister_all`), which acquire this lock like any other
-/// mutation; such a handler must therefore not assume lock-free execution
-/// against concurrent registrations.
-static REGISTRATION_LOCK: Mutex<()> = Mutex::new(());
-
-/// Locks [`REGISTRATION_LOCK`], recovering from poisoning like
-/// [`lock_shortcuts`].
-pub(crate) fn lock_registration() -> MutexGuard<'static, ()> {
-    REGISTRATION_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Returns a process-unique stamp for one registration attempt.
-pub(crate) fn next_registration_stamp() -> u64 {
-    static NEXT_STAMP: AtomicU64 = AtomicU64::new(1);
-    NEXT_STAMP.fetch_add(1, Ordering::Relaxed)
+    registration::lock_store(m)
 }
 
 /// Registers a native monitor for `shortcut` whose callback dispatches a
@@ -917,59 +888,34 @@ pub(crate) fn ohos_setup<R: Runtime>(
     } else {
         for shortcut in &shortcuts {
             let id = shortcut.id();
-            // Serialize with command-path mutations: the insert, native
-            // registration and rollback/attach run as one critical section.
-            let _registration = lock_registration();
-            let stamp = next_registration_stamp();
-            // Insert before the native registration so the eventual native
-            // callback finds its entry once the hub slot is attached (same
-            // order as `register_internal_ohos`).
-            let previous = lock_shortcuts(&shortcuts_store).insert(
+            // Same protocol as `register_internal_ohos`: the insert, native
+            // registration and rollback/attach run as one critical section
+            // under the registration lock inside `registration::register_entry`.
+            match registration::register_entry(
+                &shortcuts_store,
                 id,
-                RegisteredShortcut {
+                |stamp| RegisteredShortcut {
                     shortcut: shortcut.clone(),
                     handler: None,
                     monitor: None,
                     stamp,
                 },
-            );
-            match register_entry_monitor(
-                &app,
-                &shortcuts_store,
-                global_handler.clone(),
-                shortcut,
-                stamp,
+                |stamp| {
+                    register_entry_monitor(
+                        &app,
+                        &shortcuts_store,
+                        global_handler.clone(),
+                        shortcut,
+                        stamp,
+                    )
+                },
             ) {
-                Ok(monitor) => {
-                    let mut entries = lock_shortcuts(&shortcuts_store);
-                    match entries.get_mut(&id) {
-                        Some(entry) if entry.stamp == stamp => {
-                            entry.monitor = Some(monitor);
-                        }
-                        _ => {
-                            // Last writer wins: a newer registration or an
-                            // unregister replaced the entry while this monitor
-                            // was being created.
-                            log::info!(
-                                "[global-shortcut] OHOS id={} builder registration superseded before attach; dropping monitor",
-                                id
-                            );
-                            // `monitor` drops here, unregistering the native hotkey.
-                        }
-                    }
+                Ok(RegisterOutcome::Registered) => {}
+                Ok(RegisterOutcome::Superseded) => {
+                    // The state machine logged the superseded attempt and
+                    // dropped its monitor.
                 }
                 Err(e) => {
-                    // Serialized by `_registration`: restoring the predecessor
-                    // or removing the entry is the exact inverse of the insert.
-                    let mut entries = lock_shortcuts(&shortcuts_store);
-                    if entries.get(&id).is_some_and(|entry| entry.stamp == stamp) {
-                        if let Some(previous) = previous {
-                            entries.insert(id, previous);
-                        } else {
-                            entries.remove(&id);
-                        }
-                    }
-                    drop(entries);
                     log::error!(
                         "[global-shortcut] Failed to register builder shortcut {}: {}",
                         shortcut.into_string(),
