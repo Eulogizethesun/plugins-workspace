@@ -25,6 +25,11 @@ use tauri::{
 };
 
 mod error;
+/// Platform-independent registration/recovery state machine used by the OHOS
+/// backend; compiled on OHOS (production) and in host test builds (unit
+/// tests).
+#[cfg(any(target_env = "ohos", test))]
+mod registration;
 
 pub use error::Error;
 type Result<T> = std::result::Result<T, Error>;
@@ -101,10 +106,23 @@ struct RegisteredShortcut<R: Runtime> {
     /// OHOS: unique per-registration stamp. Native callbacks only dispatch
     /// while the stored entry still carries the stamp they were created with,
     /// so a same-id re-registration silences the old monitor until it drops.
-    /// Store mutations are serialized by `ohos::lock_registration`, so the
-    /// stamp does not arbitrate concurrent store updates.
+    /// Store mutations are serialized by `registration::lock_registration`,
+    /// so the stamp does not arbitrate concurrent store updates.
     #[cfg(target_env = "ohos")]
     stamp: u64,
+}
+
+#[cfg(target_env = "ohos")]
+impl<R: Runtime> registration::RegistrationSlot for RegisteredShortcut<R> {
+    type Monitor = ohos::ShortcutMonitor;
+
+    fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
+    fn monitor_mut(&mut self) -> &mut Option<Self::Monitor> {
+        &mut self.monitor
+    }
 }
 
 // ─── Platform-specific GlobalHotKeyManager ──────────────────────────────────
@@ -172,24 +190,14 @@ fn lock_shortcuts<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub(crate) fn ohos_require_hotkey_api(op: &str) -> Result<()> {
     use openharmony_ability::version;
 
-    const MIN_HOTKEY_API_VERSION: i32 = 14;
-    let current = version::sdk_api_version();
-    if current < MIN_HOTKEY_API_VERSION {
-        return Err(Error::GlobalHotkey(format!(
-            "{op} requires API level {MIN_HOTKEY_API_VERSION}+ on OpenHarmony (current: {current})"
-        )));
-    }
-    Ok(())
+    registration::check_hotkey_api(op, Some(version::sdk_api_version()))
+        .map_err(Error::GlobalHotkey)
 }
 
 /// Rejects every entry point in builds without the `api-14` Cargo feature.
 #[cfg(all(target_env = "ohos", not(feature = "api-14")))]
 pub(crate) fn ohos_require_hotkey_api(op: &str) -> Result<()> {
-    Err(Error::GlobalHotkey(format!(
-        "{op} requires the `api-14` Cargo feature on OpenHarmony: global shortcuts link \
-         OH_Input_AddHotkeyMonitor (API 14+), which the loader resolves at load time; enable \
-         `tauri-plugin-global-shortcut/api-14` only in builds whose minimum API level is 14 or higher"
-    )))
+    registration::check_hotkey_api(op, None).map_err(Error::GlobalHotkey)
 }
 
 impl<R: Runtime> GlobalShortcut<R> {
@@ -218,6 +226,9 @@ impl<R: Runtime> GlobalShortcut<R> {
     }
 
     /// Registers one shortcut through the native OHOS backend.
+    ///
+    /// The insert / native-create / rollback-or-attach protocol runs in
+    /// `registration::register_entry` under the registration lock.
     #[cfg(target_env = "ohos")]
     fn register_internal_ohos(
         &self,
@@ -225,78 +236,35 @@ impl<R: Runtime> GlobalShortcut<R> {
         handler: Option<Arc<HandlerFn<R>>>,
     ) -> Result<()> {
         let id = shortcut.id();
-        // Hold the registration lock across the store insert, the native
-        // monitor creation and the rollback/attach decision so concurrent
-        // store mutations cannot interleave with this attempt.
-        let _registration = ohos::lock_registration();
-        let stamp = ohos::next_registration_stamp();
-        // Insert before the native registration so the eventual native
-        // callback finds its handler once the hub slot is attached; an event
-        // delivered before attach sees no live slot and is dropped. If the
-        // native monitor is rejected, the previous entry (if any) is restored
-        // (fail-fast, like desktop).
-        let previous = lock_shortcuts(&self.shortcuts).insert(
+        match registration::register_entry(
+            &self.shortcuts,
             id,
-            RegisteredShortcut {
+            |stamp| RegisteredShortcut {
                 shortcut: shortcut.clone(),
                 handler: handler.clone(),
                 monitor: None,
                 stamp,
             },
-        );
-        let monitor = match ohos::register_entry_monitor(
-            &self.app,
-            &self.shortcuts,
-            self.handler.clone(),
-            &shortcut,
-            stamp,
-        ) {
-            Ok(monitor) => monitor,
-            Err(e) => {
-                // Serialized by `_registration`: no peer can have replaced the
-                // entry since the insert above, so restoring the predecessor
-                // or removing the entry is the exact inverse of the insert.
-                let mut shortcuts = lock_shortcuts(&self.shortcuts);
-                if shortcuts
-                    .get(&id)
-                    .is_some_and(|entry| entry.stamp == stamp)
-                {
-                    if let Some(previous) = previous {
-                        shortcuts.insert(id, previous);
-                    } else {
-                        shortcuts.remove(&id);
-                    }
-                }
-                return Err(Error::GlobalHotkey(e));
-            }
-        };
-        // Attach to the entry this registration created. The registration
-        // lock keeps the entry present with this stamp; the stamp check stays
-        // defensive.
-        let mut monitor = Some(monitor);
-        let mut attached = false;
-        if let Some(entry) = lock_shortcuts(&self.shortcuts).get_mut(&id) {
-            if entry.stamp == stamp {
-                entry.monitor = monitor.take();
-                attached = true;
-            }
+            |stamp| {
+                ohos::register_entry_monitor(
+                    &self.app,
+                    &self.shortcuts,
+                    self.handler.clone(),
+                    &shortcut,
+                    stamp,
+                )
+            },
+        )
+        .map_err(Error::GlobalHotkey)?
+        {
+            registration::RegisterOutcome::Registered => log::info!(
+                "[global-shortcut] OHOS registered id={} shortcut={}",
+                id,
+                shortcut.into_string()
+            ),
+            // The state machine already logged the superseded attempt.
+            registration::RegisterOutcome::Superseded => {}
         }
-        if !attached {
-            // Last writer wins: the entry was unregistered or replaced by a
-            // newer registration while this native monitor was being created.
-            // Drop this monitor (unregistering its subscription) and report
-            // success, leaving the newer store state in place.
-            log::info!(
-                "[global-shortcut] OHOS id={} registration superseded before attach; dropping monitor",
-                id
-            );
-            return Ok(());
-        }
-        log::info!(
-            "[global-shortcut] OHOS registered id={} shortcut={}",
-            id,
-            shortcut.into_string()
-        );
         Ok(())
     }
 
@@ -406,18 +374,14 @@ impl<R: Runtime> GlobalShortcut<R> {
 
         #[cfg(target_env = "ohos")]
         {
-            // Hold the registration lock so no registration for this id can
-            // interleave with removing the entry and unregistering its
-            // monitor. Then surface the native error, if any.
-            let _registration = ohos::lock_registration();
-            let entry = lock_shortcuts(&self.shortcuts).remove(&shortcut.id());
-            if let Some(RegisteredShortcut {
-                monitor: Some(monitor),
-                ..
-            }) = entry
-            {
-                monitor.unregister().map_err(Error::GlobalHotkey)?;
-            }
+            // `registration::unregister_entry` holds the registration lock so
+            // no registration for this id can interleave with removing the
+            // entry and unregistering its monitor, then surfaces the native
+            // error, if any.
+            registration::unregister_entry(&self.shortcuts, shortcut.id(), |monitor| {
+                monitor.unregister()
+            })
+            .map_err(Error::GlobalHotkey)?;
         }
 
         Ok(())
@@ -448,34 +412,17 @@ impl<R: Runtime> GlobalShortcut<R> {
 
         #[cfg(target_env = "ohos")]
         {
-            // Same semantics as `unregister`, batched: remove every local
-            // entry first, then unregister the native monitors and report
-            // the first native failure after the whole batch is processed.
-            // The registration lock keeps the whole batch atomic with respect
-            // to register/unregister.
-            let _registration = ohos::lock_registration();
-            let mut monitors = Vec::new();
-            {
-                let mut shortcuts = lock_shortcuts(&self.shortcuts);
-                for s in &mapped_shortcuts {
-                    if let Some(RegisteredShortcut {
-                        monitor: Some(monitor),
-                        ..
-                    }) = shortcuts.remove(&s.id())
-                    {
-                        monitors.push(monitor);
-                    }
-                }
-            }
-            let mut first_error = None;
-            for monitor in monitors {
-                if let Err(e) = monitor.unregister() {
-                    first_error.get_or_insert(e);
-                }
-            }
-            if let Some(e) = first_error {
-                return Err(Error::GlobalHotkey(e));
-            }
+            // Same semantics as `unregister`, batched: `unregister_entries`
+            // removes every local entry first, then unregisters the native
+            // monitors and reports the first native failure after the whole
+            // batch is processed. The registration lock keeps the whole batch
+            // atomic with respect to register/unregister.
+            registration::unregister_entries(
+                &self.shortcuts,
+                mapped_shortcuts.iter().map(|s| s.id()),
+                |monitor| monitor.unregister(),
+            )
+            .map_err(Error::GlobalHotkey)?;
         }
 
         #[cfg(not(target_env = "ohos"))]
@@ -492,42 +439,26 @@ impl<R: Runtime> GlobalShortcut<R> {
     /// Unregister all registered shortcuts.
     pub fn unregister_all(&self) -> Result<()> {
         #[cfg(target_env = "ohos")]
-        ohos_require_hotkey_api("unregisterAll")?;
-
-        // OHOS: serialize with registrations so the drain cannot interleave
-        // with an in-flight register/rollback; held until the function returns.
-        #[cfg(target_env = "ohos")]
-        let _registration = ohos::lock_registration();
-
-        let mut shortcuts = lock_shortcuts(&self.shortcuts);
-        let hotkeys = std::mem::take(&mut *shortcuts);
+        {
+            ohos_require_hotkey_api("unregisterAll")?;
+            // `unregister_all_entries` serializes with registrations so the
+            // drain cannot interleave with an in-flight register/rollback; it
+            // releases the store lock before the native calls and reports the
+            // first native failure after the sweep.
+            registration::unregister_all_entries(&self.shortcuts, |monitor| {
+                monitor.unregister()
+            })
+            .map_err(Error::GlobalHotkey)
+        }
 
         #[cfg(not(target_env = "ohos"))]
         {
+            let mut shortcuts = lock_shortcuts(&self.shortcuts);
+            let hotkeys = std::mem::take(&mut *shortcuts);
             let hotkey_vec = hotkeys.values().map(|s| s.shortcut.clone()).collect::<Vec<_>>();
             #[rustfmt::skip]
             let res = run_main_thread!(self.app, self.manager, |m| m.0.unregister_all(hotkey_vec.as_slice()));
             res.map_err(Into::into)
-        }
-
-        #[cfg(target_env = "ohos")]
-        {
-            // The store is already drained under the lock; release it before
-            // the native calls. Monitors are unregistered synchronously and
-            // the first native failure is reported after the sweep.
-            drop(shortcuts);
-            let mut first_error = None;
-            for entry in hotkeys.into_values() {
-                if let Some(monitor) = entry.monitor {
-                    if let Err(e) = monitor.unregister() {
-                        first_error.get_or_insert(e);
-                    }
-                }
-            }
-            match first_error {
-                Some(e) => Err(Error::GlobalHotkey(e)),
-                None => Ok(()),
-            }
         }
     }
 
@@ -765,233 +696,5 @@ impl<R: Runtime> Builder<R> {
                 Ok(())
             })
             .build()
-    }
-}
-
-#[cfg(test)]
-mod registration_model_tests {
-    //! Model-based tests for the serialized registration protocol.
-    //!
-    //! `register_internal_ohos`, `unregister`, `unregister_all` and the
-    //! builder setup loop hold `REGISTRATION_LOCK` across the store update,
-    //! the native monitor call and the rollback/attach decision. The model
-    //! below mirrors those steps against a store map and a set of live native
-    //! monitors; every observable state is a sequential composition of whole
-    //! operations, so enumerating operation sequences checks the protocol.
-
-    use std::collections::{BTreeMap, BTreeSet};
-
-    const IDS: [u32; 2] = [1, 2];
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    struct Entry {
-        stamp: u64,
-        monitor: Option<u64>,
-    }
-
-    #[derive(Clone)]
-    struct World {
-        store: BTreeMap<u32, Entry>,
-        native: BTreeSet<u64>,
-        next_stamp: u64,
-        next_monitor: u64,
-    }
-
-    impl World {
-        fn new() -> Self {
-            Self {
-                store: BTreeMap::new(),
-                native: BTreeSet::new(),
-                next_stamp: 1,
-                next_monitor: 1,
-            }
-        }
-
-        /// Mirrors `register_internal_ohos` under `REGISTRATION_LOCK`.
-        fn register(&mut self, id: u32, native_ok: bool) -> std::result::Result<(), ()> {
-            let stamp = self.next_stamp;
-            self.next_stamp += 1;
-            let previous = self.store.insert(id, Entry { stamp, monitor: None });
-            if !native_ok {
-                // Error path: rollback is the exact inverse of the insert.
-                if self.store.get(&id).is_some_and(|entry| entry.stamp == stamp) {
-                    match previous {
-                        Some(previous) => {
-                            self.store.insert(id, previous);
-                        }
-                        None => {
-                            self.store.remove(&id);
-                        }
-                    }
-                }
-                return Err(());
-            }
-            // Success path: attach the new monitor, then drop the previous
-            // entry, which unregisters its monitor.
-            let token = self.next_monitor;
-            self.next_monitor += 1;
-            self.native.insert(token);
-            let attached = match self.store.get_mut(&id) {
-                Some(entry) if entry.stamp == stamp => {
-                    entry.monitor = Some(token);
-                    true
-                }
-                _ => false,
-            };
-            if !attached {
-                self.native.remove(&token);
-                return Ok(());
-            }
-            if let Some(previous) = previous {
-                if let Some(token) = previous.monitor {
-                    self.native.remove(&token);
-                }
-            }
-            Ok(())
-        }
-
-        /// Mirrors `unregister` under `REGISTRATION_LOCK`.
-        fn unregister(&mut self, id: u32) {
-            if let Some(entry) = self.store.remove(&id) {
-                if let Some(token) = entry.monitor {
-                    self.native.remove(&token);
-                }
-            }
-        }
-
-        /// Mirrors `unregister_all` under `REGISTRATION_LOCK`.
-        fn unregister_all(&mut self) {
-            for entry in std::mem::take(&mut self.store).into_values() {
-                if let Some(token) = entry.monitor {
-                    self.native.remove(&token);
-                }
-            }
-        }
-
-        fn monitor(&self, id: u32) -> Option<u64> {
-            self.store.get(&id).and_then(|entry| entry.monitor)
-        }
-
-        /// Invariant: every stored entry owns exactly one live native monitor
-        /// and no native monitor outlives its store entry.
-        fn assert_consistent(&self) {
-            let attached: BTreeSet<u64> = self
-                .store
-                .values()
-                .filter_map(|entry| entry.monitor)
-                .collect();
-            assert_eq!(
-                attached.len(),
-                self.store.len(),
-                "store entry without a live monitor: {:?}",
-                self.store
-            );
-            assert_eq!(
-                attached, self.native,
-                "native monitors out of sync with the store"
-            );
-        }
-    }
-
-    #[test]
-    fn failed_registration_restores_live_predecessor() {
-        let mut world = World::new();
-        world.register(1, true).unwrap();
-        let original = world.monitor(1);
-        assert!(original.is_some());
-
-        // Two consecutive failures after a live entry: each restores the same
-        // live entry, so the predecessor's monitor is never dropped.
-        assert!(world.register(1, false).is_err());
-        world.assert_consistent();
-        assert_eq!(world.monitor(1), original);
-        assert!(world.register(1, false).is_err());
-        world.assert_consistent();
-        assert_eq!(world.monitor(1), original);
-        assert_eq!(world.native.len(), 1);
-    }
-
-    #[test]
-    fn failed_registration_on_empty_store_leaves_no_ghost() {
-        let mut world = World::new();
-        assert!(world.register(1, false).is_err());
-        world.assert_consistent();
-        assert!(world.store.is_empty());
-        assert!(world.native.is_empty());
-    }
-
-    #[test]
-    fn successful_reregistration_replaces_old_monitor() {
-        let mut world = World::new();
-        world.register(1, true).unwrap();
-        let first = world.monitor(1);
-        world.register(1, true).unwrap();
-        let second = world.monitor(1);
-        assert!(second.is_some());
-        assert_ne!(first, second);
-        world.assert_consistent();
-        // A failed re-registration keeps the newest live monitor.
-        assert!(world.register(1, false).is_err());
-        assert_eq!(world.monitor(1), second);
-        world.assert_consistent();
-    }
-
-    #[derive(Clone, Copy, Debug)]
-    enum Op {
-        Register(u32, bool),
-        Unregister(u32),
-        UnregisterAll,
-    }
-
-    fn all_ops() -> Vec<Op> {
-        let mut ops = Vec::new();
-        for id in IDS {
-            ops.push(Op::Register(id, true));
-            ops.push(Op::Register(id, false));
-            ops.push(Op::Unregister(id));
-        }
-        ops.push(Op::UnregisterAll);
-        ops
-    }
-
-    fn apply(world: &mut World, op: Op) -> std::result::Result<(), ()> {
-        match op {
-            Op::Register(id, native_ok) => world.register(id, native_ok),
-            Op::Unregister(id) => {
-                world.unregister(id);
-                Ok(())
-            }
-            Op::UnregisterAll => {
-                world.unregister_all();
-                Ok(())
-            }
-        }
-    }
-
-    #[test]
-    fn every_short_operation_sequence_keeps_store_and_monitors_consistent() {
-        fn walk(world: &World, ops: &[Op], depth: usize) {
-            if depth == 0 {
-                return;
-            }
-            for op in ops {
-                let mut next = world.clone();
-                let result = apply(&mut next, *op);
-                next.assert_consistent();
-                if let Op::Register(_, false) = op {
-                    assert!(result.is_err());
-                    assert_eq!(
-                        next.store, world.store,
-                        "failed registration changed the store: {op:?}"
-                    );
-                    assert_eq!(
-                        next.native, world.native,
-                        "failed registration changed native monitors: {op:?}"
-                    );
-                }
-                walk(&next, ops, depth - 1);
-            }
-        }
-        walk(&World::new(), &all_ops(), 4);
     }
 }
