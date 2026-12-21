@@ -79,17 +79,21 @@ where
 
 /// OHOS variant of [`reveal_item_in_dir`]: async — the reveal goes through the
 /// openharmony-ability bridge (TSFN → ArkTS `startAbility`). The ArkTS side
-/// starts an **implicit** `ohos.want.action.viewData` Want (no `bundleName`,
+/// starts an **implicit** `ohos.want.action.viewData` Want targeting the
+/// system file manager's `filemanager://openDirectory` skill (no `bundleName`,
 /// `abilityName` or `moduleName` is pinned, so the system resolves the
-/// handler) with the parent directory in `want.parameters.fileUri` (a
-/// file-manager virtual URI where the public-directory prefix's top-level
-/// directory is mapped to a virtual name inside the URI value) and
-/// `want.parameters.external_storage_uuid = "LOCAL"` (the local disk id); no
-/// flags are set. Systems without a matching handler report an explicit
-/// unsupported error (`reveal-in-dir is unsupported on this system: ...`), a
-/// `startAbility` failure is surfaced as `reveal-in-dir startAbility failed:
-/// ...`, and a context destroyed while the request is running is reported as
-/// an ability-destroyed error.
+/// handler) with `uri: "filemanager://openDirectory"`, the parent directory
+/// in `want.parameters.fileUri` (a file-manager virtual URI where the
+/// public-directory prefix's top-level directory is mapped to a virtual name
+/// inside the URI value) and `want.parameters.external_storage_uuid = "LOCAL"`
+/// (the local disk id); no flags are set. Systems without a matching handler
+/// or capability report an explicit unsupported error
+/// (`reveal-in-dir is unsupported on this system: ...`, mapped from
+/// `16000019`/`16000001`/`801`), a calling context that is no longer valid
+/// while the request is running is reported as
+/// `reveal-in-dir failed: the calling ability context is no longer valid
+/// (<code>)` (`16000011`/`16200001`), and other `startAbility` failures are
+/// surfaced as `reveal-in-dir startAbility failed: ...`.
 #[cfg(target_env = "ohos")]
 pub async fn reveal_item_in_dir<P: AsRef<Path>>(path: P) -> crate::Result<()> {
     reveal_items_in_dir(std::iter::once(path)).await
@@ -149,12 +153,13 @@ mod imp {
             // is mapped to the virtual name INSIDE that URI value; the
             // separate want.parameters.external_storage_uuid is the constant
             // "LOCAL", the local disk id) and starts an implicit
-            // "ohos.want.action.viewData" Want with NO bundle/ability/module
+            // "ohos.want.action.viewData" Want with top-level
+            // uri: "filemanager://openDirectory", NO bundle/ability/module
             // pinning and NO flags. Sandbox/unmappable-prefix detection is
             // done ArkTS-side (it owns OHOS sandbox layout knowledge) and
             // surfaces as a documented error; systems without a matching
-            // handler report an explicit unsupported error, while other
-            // startAbility failures are reported as
+            // handler or capability report an explicit unsupported error,
+            // while other startAbility failures are reported as
             // "reveal-in-dir startAbility failed: ...".
             use openharmony_ability_plugin_files::FilesExt;
             let ohos_app = crate::ohos_app()?;
