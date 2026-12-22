@@ -131,7 +131,7 @@ impl<R: Runtime> Clipboard<R> {
     }
 }
 
-// ─── OHOS: no arboard; write_image via TSFN bridge, other methods unsupported ───
+// ─── OHOS: native OH_Pasteboard client (no arboard) ───
 
 /// Runs `f` against the global OHOS app instance held in [`tauri::ohos::APP`]
 /// (same pattern as the deep-link/global-shortcut plugins). Returns `None`
@@ -144,7 +144,8 @@ fn with_ohos_app<R>(
     guard.as_ref().map(f)
 }
 
-/// Acquires the clipboard bridge client from the global OHOS app instance.
+/// Acquires the native OH_Pasteboard clipboard client from the global OHOS app
+/// instance.
 #[cfg(target_env = "ohos")]
 fn clipboard_client() -> crate::Result<openharmony_ability_plugin_clipboard::ClipboardClient> {
     use openharmony_ability_plugin_clipboard::ClipboardExt;
@@ -163,9 +164,10 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
     app: &AppHandle<R>,
     _api: PluginApi<R, C>,
 ) -> crate::Result<Clipboard<R>> {
-    // Register the Rust-side Clipboard bridge plugin so ArkTS configurePlugins
-    // can match it. Without this, bridge calls fail with
-    // "Bridge plugin 'ohos.clipboard' is not installed for '<module>'".
+    // Register the Rust-side Clipboard bridge plugin for ArkTS
+    // configurePlugins compatibility (the ArkTS ClipboardPlugin is a
+    // registration-only stub; all clipboard data goes through the native
+    // OH_Pasteboard client).
     use openharmony_ability_plugin_clipboard::ClipboardBridgePlugin;
     if let Some(result) = with_ohos_app(|ohos_app| ohos_app.register_plugin(ClipboardBridgePlugin))
     {
@@ -183,9 +185,10 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 /// Access to the clipboard APIs.
 ///
 /// On OHOS, `write_text`, `read_text`, `write_image`, `read_image`,
-/// `write_html`, and `clear` are all supported via the bridge plugin facade
-/// (`openharmony-ability-plugin-clipboard`). Reads are subject to the
-/// API 12+ READ_PASTEBOARD gate (see ClipboardPlugin.ets).
+/// `write_html`, and `clear` are all supported through the native
+/// `OH_Pasteboard` client in `openharmony_ability_plugin_clipboard` (API 13+).
+/// Reads require the READ_PASTEBOARD permission; when the board hides its
+/// records the client reports `AuthorizationRequired`.
 pub struct Clipboard<R: Runtime> {
     #[allow(dead_code)]
     app: AppHandle<R>,
@@ -193,7 +196,7 @@ pub struct Clipboard<R: Runtime> {
 
 #[cfg(target_env = "ohos")]
 impl<R: Runtime> Clipboard<R> {
-    // write_text on OHOS: bridge plugin via openharmony-ability-plugin-clipboard.
+    // write_text on OHOS: via openharmony_ability_plugin_clipboard.
     pub async fn write_text<'a, T: Into<Cow<'a, str>>>(&self, text: T) -> crate::Result<()> {
         let client = clipboard_client()?;
         let text = text.into().to_string();
@@ -203,7 +206,7 @@ impl<R: Runtime> Clipboard<R> {
             .map_err(|e| crate::Error::Clipboard(e.to_string()))
     }
 
-    // read_text on OHOS: bridge plugin via openharmony-ability-plugin-clipboard.
+    // read_text on OHOS: via openharmony_ability_plugin_clipboard.
     pub async fn read_text(&self) -> crate::Result<String> {
         let client = clipboard_client()?;
         client
@@ -213,7 +216,7 @@ impl<R: Runtime> Clipboard<R> {
             .map_err(|e| crate::Error::Clipboard(e.to_string()))
     }
 
-    // write_image on OHOS: bridge plugin facade via openharmony-ability-plugin-clipboard.
+    // write_image on OHOS: via openharmony_ability_plugin_clipboard.
     // RGBA data is extracted in commands.rs before the .await boundary
     // (the ResourceTable MutexGuard is !Send and cannot cross .await).
     pub async fn write_image(&self, rgba: &[u8], width: u32, height: u32) -> crate::Result<()> {
@@ -225,26 +228,41 @@ impl<R: Runtime> Clipboard<R> {
         Ok(())
     }
 
-    // write_html on OHOS: bridge plugin facade via openharmony-ability-plugin-clipboard.
-    // alt_text rides the bridge as `altText` (Option-wire omit: None -> absent
-    // property) and lands as a coexisting text/plain pasteboard record beside
-    // the primary text/html record — arboard's set_html(html, alt) desktop
-    // contract. (Eulogizethesun/plugins-workspace#214)
+    // write_html on OHOS: via openharmony_ability_plugin_clipboard.
+    // alt_text rides as a coexisting text/plain representation of the same
+    // record — arboard's set_html(html, alt) desktop contract.
+    // (Eulogizethesun/plugins-workspace#214; openharmony-ability #145 replaced
+    // the bridge's dedicated altText field with the multi-representation
+    // `write_mime` API.)
     pub async fn write_html<'a, T: Into<Cow<'a, str>>>(
         &self,
         html: T,
         alt_text: Option<T>,
     ) -> crate::Result<()> {
+        use openharmony_ability_plugin_clipboard::ClipboardMimeContent;
+
         let client = clipboard_client()?;
-        let alt_text = alt_text.map(|t| t.into().into_owned());
+        let mut contents = vec![ClipboardMimeContent {
+            mime: "text/html".into(),
+            data: html.into().as_bytes().to_vec(),
+        }];
+        if let Some(alt_text) = alt_text {
+            let alt_text = alt_text.into();
+            if !alt_text.is_empty() {
+                contents.push(ClipboardMimeContent {
+                    mime: "text/plain".into(),
+                    data: alt_text.as_bytes().to_vec(),
+                });
+            }
+        }
         client
-            .write_html(html.into().to_string(), alt_text)
+            .write_mime(contents)
             .await
             .map_err(|e| crate::Error::Clipboard(e.to_string()))?;
         Ok(())
     }
 
-    // clear on OHOS: bridge plugin facade via openharmony-ability-plugin-clipboard.
+    // clear on OHOS: via openharmony_ability_plugin_clipboard.
     pub async fn clear(&self) -> crate::Result<()> {
         let client = clipboard_client()?;
         client
@@ -254,17 +272,34 @@ impl<R: Runtime> Clipboard<R> {
         Ok(())
     }
 
-    // read_image on OHOS: bridge read-image action — the ArkTS side packs the
-    // pasteboard PixelMap as a base64 PNG, the plugin facade decodes it to
-    // RGBA. Async like write_image (commands.rs drives both from a worker
-    // thread); returns an owned Image (no arboard borrow on this path).
+    // read_image on OHOS: request the encoded image representations directly
+    // so a record carrying both text and an image still yields its image
+    // bytes, then decode those bytes (PNG/JPEG/...) into RGBA. Async like
+    // write_image (commands.rs drives both from a worker thread); returns an
+    // owned Image (no arboard borrow on this path).
     pub async fn read_image(&self) -> crate::Result<Image<'static>> {
         let client = clipboard_client()?;
-        let image = client
-            .read_image()
+        let snapshot = client
+            .read_mime(
+                ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/tiff"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+                false,
+            )
             .await
             .map_err(|e| crate::Error::Clipboard(e.to_string()))?;
-        Ok(Image::new_owned(image.rgba, image.width, image.height))
+        let encoded = snapshot
+            .contents
+            .into_iter()
+            .next()
+            .map(|content| content.data)
+            .ok_or_else(|| crate::Error::Clipboard("clipboard does not contain an image".into()))?;
+        let decoded = image::load_from_memory(&encoded)
+            .map_err(|e| crate::Error::Clipboard(format!("decode clipboard image: {e}")))?;
+        let rgba = decoded.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        Ok(Image::new_owned(rgba.into_raw(), width, height))
     }
 
     pub(crate) fn cleanup(&self) {

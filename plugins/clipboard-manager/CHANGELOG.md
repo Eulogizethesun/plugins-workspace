@@ -2,7 +2,7 @@
 
 ## \[Unreleased]
 
-- Added OpenHarmony (OHOS) `readImage` support via a base64-PNG bridge.
+- Added OpenHarmony (OHOS) support for `readText`, `writeText`, `readImage`, `writeImage`, `writeHtml`, and `clear` through the native `OH_Pasteboard` API (API 13+); reads require `ohos.permission.READ_PASTEBOARD` (see README).
 
 ## \[2.3.2]
 

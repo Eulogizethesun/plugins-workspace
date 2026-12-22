@@ -6,9 +6,9 @@ use serde::{ser::Serializer, Serialize};
 
 /// Plugin error.
 ///
-/// On OHOS the bridge propagates failures as `napi_ohos::Error` whose `reason` carries
-/// the facade-mapped screenshot error; this maps the classified reason text back to a
-/// stable error string for the frontend ("unknown webview" / "snapshot unavailable" /
+/// On OHOS the bridge propagates failures as `napi_ohos::Error` whose `reason`
+/// carries the failure text; the OHOS commands classify that text into a
+/// stable frontend-facing string ("unknown webview" / "snapshot unavailable" /
 /// the original message).
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -27,10 +27,10 @@ impl Serialize for Error {
 }
 
 impl Error {
-    /// Maps a classified facade error message to a stable frontend-facing string.
+    /// Maps an error message to a stable frontend-facing string.
     ///
-    /// The facade `ScreenshotError` Display prefixes its variants ("unknown webview: ...",
-    /// "webview snapshot unavailable: ..."), so the prefix is the classification signal.
+    /// Messages prefixed with "unknown webview" or "webview snapshot unavailable"
+    /// are normalized; anything else is passed through unchanged.
     pub fn from_screenshot_message(message: &str) -> Self {
         let lower = message.to_ascii_lowercase();
         if lower.starts_with("unknown webview") {

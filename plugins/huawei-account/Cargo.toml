@@ -26,8 +26,7 @@ tauri = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
 
-# OHOS: bridge to openharmony-ability's `account` feature (p1). Cargo feature
-# unification enables `account` across the whole build, so `HuaweiAccount` is
-# available without touching the tauri core crate's openharmony-ability dep.
+# OHOS: bridge to openharmony-ability's Huawei account bridge (openharmony-ability
+# #145 split the account bridge out of the base ability crate into its own plugin crate).
 [target.'cfg(target_env = "ohos")'.dependencies]
-openharmony-ability = { git = "https://github.com/Eulogizethesun/openharmony-ability", branch = "ohdev-git", features = ["account"] }
+openharmony-ability-plugin-account = { path = "../../../openharmony-ability/crates/plugin-account" }

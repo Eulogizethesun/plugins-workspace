@@ -9,8 +9,8 @@ use serde::{ser::Serializer, Serialize};
 /// `set_continuation_data` validates the wantParam size budget (96 KiB, leaving
 /// headroom below the ~100 KiB continuation payload limit); the read commands
 /// are pure synchronous reads of Rust-side storage with no runtime failure mode
-/// (mutex poisoning already degrades to `false` / empty in the facade), so their
-/// only failure mode is platform support.
+/// (a poisoned or uninitialized app lock degrades to `false` / empty in
+/// `ohos.rs`), so their only failure mode is platform support.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("unsupported")]

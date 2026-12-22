@@ -9,6 +9,7 @@ Register global shortcuts.
 | macOS    | ✓         |
 | Android  | x         |
 | iOS      | x         |
+| OpenHarmony | ✓ (API 14+, opt-in `api-14` Cargo feature) |
 
 ## Install
 
@@ -41,6 +42,17 @@ npm add @tauri-apps/plugin-global-shortcut
 # or
 yarn add @tauri-apps/plugin-global-shortcut
 ```
+
+### OpenHarmony
+
+OpenHarmony support uses `OH_Input_AddHotkeyMonitor`, which requires API level 14 or higher. It is opt-in through the `api-14` Cargo feature so builds whose minimum API level is 12 or 13 still load (the OpenHarmony loader resolves symbols eagerly):
+
+```toml
+[target.'cfg(target_env = "ohos")'.dependencies]
+tauri-plugin-global-shortcut = { version = "2.3.1", features = ["api-14"] }
+```
+
+Enable the feature only when the application's minimum API level is 14 or higher. Without it the plugin still compiles and loads, but every shortcut operation returns an error naming the missing `api-14` feature. At most two modifiers are supported per shortcut.
 
 ## Usage
 

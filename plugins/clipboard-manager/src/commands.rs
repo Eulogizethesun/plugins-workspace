@@ -63,8 +63,8 @@ pub(crate) async fn write_image<R: Runtime>(
 ) -> Result<()> {
     // On OHOS, the ResourceTable MutexGuard (from webview.resources_table())
     // is !Send and cannot be held across an async .await. Extract RGBA into an
-    // owned Vec before the bridge call, then dispatch via the OHOS clipboard
-    // bridge plugin facade (openharmony-ability-plugin-clipboard).
+    // owned Vec before the async call, then dispatch through the OHOS
+    // clipboard client (`openharmony_ability_plugin_clipboard`).
     #[cfg(target_env = "ohos")]
     {
         let (rgba, width, height) = {
@@ -91,10 +91,11 @@ pub(crate) async fn read_image<R: Runtime>(
     webview: Webview<R>,
     clipboard: State<'_, Clipboard<R>>,
 ) -> Result<ResourceId> {
-    // On OHOS, read_image is an async bridge round-trip (PixelMap → base64
-    // PNG → RGBA in the plugin facade). The ResourceTable MutexGuard is
-    // !Send and cannot cross .await — the bridge resolves first, then the
-    // owned image is inserted (same shape as write_image above).
+    // On OHOS, read_image is an async clipboard client call that fetches the
+    // clipboard records and decodes the encoded image representation into RGBA
+    // (see `desktop.rs`). The ResourceTable MutexGuard is !Send and cannot
+    // cross .await — the client call resolves first, then the owned image is
+    // inserted (same shape as write_image above).
     #[cfg(target_env = "ohos")]
     {
         let image = clipboard.read_image().await?;

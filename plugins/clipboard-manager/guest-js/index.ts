@@ -39,13 +39,13 @@ async function writeText(
  *
  * #### Platform-specific
  *
- * - **HarmonyOS (OHOS):** Reading the pasteboard requires the
- *   `ohos.permission.READ_PASTEBOARD` user-grant permission (API 12+); the
- *   plugin requests it on first read — when denied or undeclared the call
- *   resolves with an empty string, as if the clipboard were empty. The
- *   permission must be declared in the app's entry module.json5 (with
- *   reason/usedScene) and included in the AGC signing profile (ACL) — see the
- *   README's "OpenHarmony (OHOS) Permissions" section.
+ * - **HarmonyOS (OHOS):** Supported on API 13+. Reading the pasteboard
+ *   requires the `ohos.permission.READ_PASTEBOARD` user-grant permission; when
+ *   it is undeclared or denied and the pasteboard holds data, the call rejects
+ *   with an authorization error. An actually empty pasteboard resolves with
+ *   `""`. The permission must be declared in the app's entry module.json5
+ *   (with reason/usedScene) and included in the AGC signing profile (ACL) —
+ *   see the README's "OpenHarmony (OHOS) Permissions" section.
  *
  * @example
  * ```typescript
@@ -100,7 +100,10 @@ function transformImageForPlatform(
  * #### Platform-specific
  *
  * - **Android / iOS:** Not supported.
- * - **HarmonyOS (OHOS):** Supported via ArkTS PixelMap bridge.
+ * - **HarmonyOS (OHOS):** Supported on API 13+. RGBA pixels are encoded as
+ *   PNG and written through the native `OH_Pasteboard` client (alongside a
+ *   typed PixelMap representation so ArkWeb paste targets can read it). No
+ *   permission is required for writing.
  *
  * @example
  * ```typescript
@@ -134,13 +137,13 @@ async function writeImage(
  * #### Platform-specific
  *
  * - **Android / iOS:** Not supported.
- * - **HarmonyOS (OHOS):** Supported. Reading the pasteboard requires the
- *   `ohos.permission.READ_PASTEBOARD` user-grant permission (API 12+); the
- *   plugin requests it on first read — when denied or undeclared the call
- *   rejects as if the clipboard held no image. The permission must be declared
- *   in the app's entry module.json5 (with reason/usedScene) and included in
- *   the AGC signing profile (ACL) — see the README's "HarmonyOS (OHOS)
- *   Permissions" section.
+ * - **HarmonyOS (OHOS):** Supported on API 13+. Reading the pasteboard
+ *   requires the `ohos.permission.READ_PASTEBOARD` user-grant permission; when
+ *   it is undeclared or denied and the pasteboard holds data, the call rejects
+ *   with an authorization error. The permission must be declared in the app's
+ *   entry module.json5 (with reason/usedScene) and included in the AGC
+ *   signing profile (ACL) — see the README's "OpenHarmony (OHOS) Permissions"
+ *   section.
  *
  * @example
  * ```typescript
@@ -164,7 +167,7 @@ async function readImage(): Promise<Image> {
  * #### Platform-specific
  *
  * - **Android / iOS:** Not supported.
- * - **HarmonyOS (OHOS):** Supported via pasteboard HTML MIME type. `altText` is written as a coexisting plain-text (`text/plain`) pasteboard record (HTML stays the primary record), so plain-text paste targets and `readText` observe the plain version. An empty `altText` string is treated as omitted.
+ * - **HarmonyOS (OHOS):** Supported on API 13+ through the native `OH_Pasteboard` client. `altText` is written as a coexisting `text/plain` representation of the same pasteboard record (HTML stays the primary representation), so plain-text paste targets and `readText` observe the plain version. An empty `altText` string is treated as omitted. No permission is required for writing.
  *
  * @example
  * ```typescript
@@ -193,7 +196,7 @@ async function writeHtml(html: string, altText?: string): Promise<void> {
  * #### Platform-specific
  *
  * - **Android:** Only supported on SDK 28+. For older releases we write an empty string to the clipboard instead.
- * - **HarmonyOS (OHOS):** Supported via `systemPasteboard.clearData()`.
+ * - **HarmonyOS (OHOS):** Supported on API 13+ through the native `OH_Pasteboard` client. No permission is required.
  *
  * @example
  * ```typescript

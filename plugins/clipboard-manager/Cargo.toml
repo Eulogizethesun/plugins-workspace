@@ -19,7 +19,7 @@ linux = { level = "full", notes = "" }
 macos = { level = "full", notes = "" }
 android = { level = "partial", notes = "Only plain-text content support" }
 ios = { level = "partial", notes = "Only plain-text content support" }
-openharmony = { level = "partial", notes = "All six methods supported; read_text/read_image need the READ_PASTEBOARD permission (requested at runtime, degrades gracefully when denied)" }
+openharmony = { level = "partial", notes = "All six methods supported via the native OH_Pasteboard API (API 13+); read_text/read_image require ohos.permission.READ_PASTEBOARD declared in module.json5 with a signing-profile ACL and reject with an authorization error when the board hides its records, and with an API-level error below API 13 (see README)" }
 
 
 [build-dependencies]
@@ -39,4 +39,15 @@ tauri = { workspace = true, features = ["wry"] }
 arboard = { version = "3", features = ["wayland-data-control"] }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-openharmony-ability-plugin-clipboard = { git = "https://github.com/Eulogizethesun/openharmony-ability", branch = "ohdev-git" }
+openharmony-ability-plugin-clipboard = { path = "../../../openharmony-ability/crates/plugin-clipboard" }
+# read_image decodes the clipboard's encoded image representation into RGBA
+# for tauri::image::Image (openharmony-ability #145 dropped the facade's
+# pre-decoded `read_image` helper in favour of the generic record API).
+image = { version = "0.25", default-features = false, features = [
+  "png",
+  "jpeg",
+  "gif",
+  "webp",
+  "bmp",
+  "tiff",
+] }
