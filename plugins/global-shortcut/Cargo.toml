@@ -15,7 +15,20 @@ linux = { level = "full", notes = "" }
 macos = { level = "full", notes = "" }
 android = { level = "none", notes = "" }
 ios = { level = "none", notes = "" }
-openharmony = { level = "partial", notes = "Requires API 14+. Max 2 modifiers. Wearable not supported." }
+openharmony = { level = "partial", notes = "Requires API 14+ and the `api-14` Cargo feature. Max 2 modifiers. Wearable not supported." }
+
+[features]
+# OpenHarmony global shortcuts call `OH_Input_AddHotkeyMonitor` (`@since 14`).
+# The OHOS musl loader resolves undefined symbols eagerly when the library
+# loads, so the native bindings are linked only when this feature is enabled.
+# Enable `api-14` only in builds whose minimum API level is 14 or higher;
+# without it the plugin loads on API 12/13 devices and every shortcut
+# operation returns an error naming this feature.
+api-14 = [
+    "dep:ohos-multi-modal-input-binding",
+    "dep:openharmony-ability",
+    "ohos-multi-modal-input-binding?/api-14",
+]
 
 [build-dependencies]
 tauri-plugin = { workspace = true, features = ["build"] }
@@ -31,5 +44,10 @@ thiserror = { workspace = true }
 global-hotkey = { version = "0.7", features = ["serde"] }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-openharmony-ability-plugin-global-shortcut = { path = "../../../openharmony-ability/crates/plugin-global-shortcut" }
-futures-executor = "0.3"
+# Native `OH_Input_AddHotkeyMonitor` (`@since 14`) bindings, linked through
+# the `api-14` Cargo feature defined above. The former openharmony-ability
+# `plugin-global-shortcut` facade was removed upstream; its migration note
+# directs Rust callers to this binding.
+ohos-multi-modal-input-binding = { version = "0.1", optional = true }
+# Runtime SDK-level check used when `api-14` is enabled.
+openharmony-ability = { path = "../../../openharmony-ability/crates/ability", optional = true }

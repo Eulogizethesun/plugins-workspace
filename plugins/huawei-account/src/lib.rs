@@ -4,10 +4,11 @@
 
 //! Huawei account one-tap login for Tauri applications.
 //!
-//! - Supported platform: OpenHarmony (via `openharmony-ability`'s `account` feature).
+//! - Supported platform: OpenHarmony (via openharmony-ability's
+//!   `@ohos-rs/ability-plugin-account` package).
 //! - Other platforms: commands return `Unsupported`.
 //!
-//! On OHOS, commands route directly to `openharmony_ability::HuaweiAccount` (p1),
+//! On OHOS, commands route directly to `openharmony_ability_plugin_account::AccountClient`,
 //! bypassing the mobile plugin command pipe. See `design.md` (p2) D1/D2.
 
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -54,7 +55,7 @@ impl Builder {
                 // here, guarded only against mutex poisoning; register_plugin is
                 // non-idempotent (returns Err on duplicate) so failures are
                 // log-only, never propagate.
-                use openharmony_ability::AccountBridgePlugin;
+                use openharmony_ability_plugin_account::AccountBridgePlugin;
                 if let Ok(guard) = tauri::ohos::APP.lock() {
                     if let Some(ohos_app) = guard.as_ref() {
                         if let Err(e) = ohos_app.register_plugin(AccountBridgePlugin) {

@@ -17,10 +17,11 @@ use serde::Serialize;
 
 /// A webview screenshot returned to JS (base64 PNG + pixel dimensions).
 ///
-/// The bridge facade's `CapturedImage` is a pure Rust type without serde; this DTO is
-/// the wire shape (`camelCase` per plugin convention). Shared by the OHOS
-/// implementation and the non-OHOS stubs so both platform branches expose the
-/// same command signatures.
+/// The bridge returns raw PNG bytes (`WebviewCaptureResponse`), so the OHOS
+/// implementation base64-encodes them into this DTO. The wire shape is
+/// `camelCase` per plugin convention and is shared by the OHOS implementation
+/// and the non-OHOS stubs so both platform branches expose the same command
+/// signatures.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapturedImageDto {

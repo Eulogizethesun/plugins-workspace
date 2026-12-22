@@ -81,14 +81,16 @@ export async function openPath(path: string, openWith?: string): Promise<void> {
  * #### Platform-specific:
  *
  * - **Android / iOS:** Unsupported.
- * - **HarmonyOS (OHOS):** Opens the parent directory via an implicit
- *   `startAbility` Want (`ohos.want.action.viewData` + the directory URI +
- *   the local disk id; no flags are set); the system resolves the handler —
- *   no bundle name is hardcoded. The item itself cannot be highlighted,
- *   app-sandbox paths are rejected with a documented error, and when no
- *   handler matches the Want the plugin reports reveal as unsupported
- *   (startAbility error 16000019/16000001). See the README's "OpenHarmony
- *   (OHOS) Platform Notes" section.
+ * - **HarmonyOS (OHOS):** Opens the parent directory of the first path via
+ *   an implicit `startAbility` Want (`ohos.want.action.viewData` with
+ *   `uri: "filemanager://openDirectory"`, no bundle, ability or module is
+ *   pinned so the system resolves the file manager; the directory is passed
+ *   as a file-manager virtual URI in `fileUri`, plus
+ *   `external_storage_uuid: "LOCAL"`, no flags). The item itself cannot be
+ *   highlighted, app-sandbox and unmappable paths are rejected, systems
+ *   without a matching handler report an explicit unsupported error, and
+ *   other `startAbility` failures are surfaced as errors. See the README's
+ *   "OpenHarmony (OHOS) Platform Notes" section.
  *
  * @example
  * ```typescript

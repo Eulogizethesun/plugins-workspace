@@ -72,9 +72,10 @@ assert(await readText(), 'Tauri is awesome!')
 
 ## OpenHarmony (OHOS) Permissions
 
-On HarmonyOS the clipboard **read** APIs (`readText`, `readImage`) are governed
-by a pasteboard read permission since API 12; the **write** APIs (`writeText`,
-`writeImage`, `writeHtml`) and `clear` need no permission.
+On HarmonyOS the clipboard plugin's native `OH_Pasteboard` path requires
+API 13 or later; the **read** APIs (`readText`, `readImage`) are governed
+by a pasteboard read permission since API 12, while the **write** APIs
+(`writeText`, `writeImage`, `writeHtml`) and `clear` need no permission.
 
 ### `ohos.permission.READ_PASTEBOARD`
 
@@ -108,12 +109,13 @@ by a pasteboard read permission since API 12; the **write** APIs (`writeText`,
   whitelist scenarios (bank card numbers, passwords, document editing,
   system-level input methods, open-source frameworks) pass the review.
 
-- **When the permission is undeclared or denied:** the plugin degrades
-  gracefully instead of surfacing a permission error —
-  - `readText` resolves with an empty string `""`,
-  - `readImage` rejects with a "clipboard does not contain an image" error.
-
-  Both are indistinguishable from an actually empty clipboard.
+- **When the permission is undeclared or denied:** if the pasteboard holds
+  data but its records are hidden from the app, the plugin surfaces an
+  authorization error — both `readText` and `readImage` reject with an error
+  whose message says clipboard authorization is required. On an actually empty
+  pasteboard `readText` resolves with `""` and `readImage` rejects with
+  "clipboard does not contain an image". Below API 13 the plugin rejects with
+  an API-level error instead of reading.
 
 See the official
 [pasteboard read permission guidelines](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/get-pastedata-permission-guidelines)

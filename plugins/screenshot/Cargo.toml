@@ -27,4 +27,9 @@ thiserror = { workspace = true }
 log = { workspace = true }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-openharmony-ability-plugin-screenshot = { path = "../../../openharmony-ability/crates/plugin-screenshot" }
+openharmony-ability = { path = "../../../openharmony-ability/crates/ability" }
+openharmony-ability-plugin-webview = { path = "../../../openharmony-ability/crates/plugin-webview" }
+# The webview plugin returns raw PNG bytes (openharmony-ability #150 replaced
+# the base64 string wire field with a binary `Uint8Array`); the Tauri DTO
+# still exposes base64 to JS, so encode here.
+base64 = "0.22"

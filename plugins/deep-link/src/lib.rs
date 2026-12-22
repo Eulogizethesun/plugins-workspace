@@ -97,8 +97,6 @@ fn init_deep_link<R: Runtime>(
         return Ok(DeepLink {
             app: app.clone(),
             current: Default::default(),
-            #[cfg(target_env = "ohos")]
-            ohos_window_current: Default::default(),
             config: api.config().clone(),
         });
     }
@@ -109,11 +107,6 @@ fn init_deep_link<R: Runtime>(
         let deep_link = DeepLink {
             app: app.clone(),
             current: Default::default(),
-            // OHOS desktop builds compile this block too (cfg(desktop) is true
-            // there); the ohos branch above returns early so this initializer
-            // is dead code on device but must still typecheck.
-            #[cfg(target_env = "ohos")]
-            ohos_window_current: Default::default(),
             config: api.config().clone(),
         };
         deep_link.handle_cli_arguments(args);
@@ -162,11 +155,13 @@ mod imp {
         }
 
         /// Per-window variant of [`Self::get_current`], which the `getCurrent`
-        /// command routes through (OpenHarmony resolves each window's
-        /// UIAbility instance for its own deep link). Android has no
-        /// multi-instance semantics, so this delegates to the app-level
-        /// [`Self::get_current`] — behavior is identical to before the
-        /// command gained the per-window route.
+        /// command routes through. There is no per-window deep-link state on
+        /// any platform: on OpenHarmony only the main EntryAbility owns the
+        /// plugin / want session (extra windows either stay sub-windows of
+        /// that EntryAbility or are separate multiton `NativeWindowAbility`
+        /// instances that run no plugin lifecycle), and Android has no
+        /// multi-instance semantics either, so `window` is ignored and this
+        /// delegates to the app-level [`Self::get_current`].
         pub fn get_current_for_window(
             &self,
             _window: &tauri::Window<R>,
@@ -229,16 +224,6 @@ mod imp {
     pub struct DeepLink<R: Runtime> {
         pub(crate) app: AppHandle<R>,
         pub(crate) current: Mutex<Option<Vec<url::Url>>>,
-        /// OpenHarmony per-window deep-link memo (openspec multi-uiability-windows
-        /// design.md D9): cold-start lazy-takes keyed by the calling window's
-        /// UIAbility id, so a spawned window never surfaces the primary's link.
-        /// The shared `current` stays primary-scoped on OHOS — its live writers
-        /// there are this same lazy-take path and the warm-reentry
-        /// `RunEvent::Opened` handler — so falling back to it from another
-        /// window would cross-talk (P3-3).
-        #[cfg(target_env = "ohos")]
-        pub(crate) ohos_window_current:
-            Mutex<std::collections::HashMap<i64, Vec<url::Url>>>,
         pub(crate) config: Option<crate::config::Config>,
     }
 
@@ -289,7 +274,7 @@ mod imp {
         /// - **Windows / Linux**: This function reads the command line arguments and checks if there's only one value, which must be an URL with scheme matching one of the configured values.
         ///   Note that you must manually check the arguments when registering deep link schemes dynamically with [`Self::register`].
         ///   Additionally, the deep link might have been provided as a CLI argument so you should check if its format matches what you expect.
-        /// - **OpenHarmony**: Returns the cold-start want uri captured in `onAbilityCreateWithWant` (lazy take, read-once via `take_initial_want_uri`); subsequent calls fall back to the cached `current` set by `RunEvent::Opened`.
+        /// - **OpenHarmony**: Returns the app-wide cold-start want uri captured in `onAbilityCreateWithWant` (lazy take, read-once via `take_initial_uri`; the first call that sees it stores it in the cached `current` when that cache is still empty); later warm links are stored in the cached `current` by `RunEvent::Opened`.
         pub fn get_current(&self) -> crate::Result<Option<Vec<url::Url>>> {
             #[cfg(target_env = "ohos")]
             {
@@ -297,7 +282,11 @@ mod imp {
 
                 // Lazy take: first get_current reads cold-start want.uri (stored by onAbilityCreateWithWant)
                 let initial = crate::with_ohos_app(|app| match app.deep_link() {
-                    Ok(client) => client.take_initial_uri(),
+                    Ok(client) => client
+                        .take_initial_uri()
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
                     Err(_) => String::new(),
                 })
                 .unwrap_or_default();
@@ -310,10 +299,9 @@ mod imp {
                             current.replace(vec![url]);
                         }
                     } else {
-                        // Redaction policy (same as get_current_for_window
-                        // below): the URI can embed tokens, so warn stays for
-                        // observability but carries only the payload length —
-                        // the full URI was already logged at debug above.
+                        // The URI can embed tokens, so this warning carries
+                        // only the payload length for observability; the full
+                        // URI was already logged at debug above.
                         tracing::warn!(
                             "failed to parse initial want uri ({} bytes)",
                             initial.len()
@@ -324,96 +312,27 @@ mod imp {
             return Ok(self.current.lock().unwrap().clone());
         }
 
-        /// Get the current URLs that triggered the deep link of the given window's
-        /// UIAbility instance.
+        /// Per-window variant of [`Self::get_current`], kept for API
+        /// compatibility with the `getCurrent` command.
         ///
         /// ## Platform-specific:
         ///
-        /// - **OpenHarmony**: Resolves `window`'s label to its pre-allocated UIAbility
-        ///   window id (design.md D9, openspec multi-uiability-windows) and lazy-takes
-        ///   that instance's cold-start want uri; a label that never spawned a
-        ///   UIAbility instance resolves to the primary instance (window id 0).
+        /// - **OpenHarmony**: Behaves exactly like [`get_current`](Self::get_current).
+        ///   Extra windows either stay sub-windows of the main
+        ///   `EntryAbility` or are separate `NativeWindowAbility` instances
+        ///   (declared `launchType: multiton`) that run no plugin lifecycle
+        ///   and own no bridge or want session, so only the main
+        ///   `EntryAbility` owns the plugin session. There is therefore no
+        ///   per-window want state: `want.uri` is captured once per
+        ///   application session, and the cold-start URI is lazily taken by
+        ///   whichever window queries first. `window` is ignored.
         /// - **All other platforms**: Behaves like [`get_current`](Self::get_current);
         ///   `window` is ignored.
         pub fn get_current_for_window(
             &self,
-            window: &tauri::Window<R>,
+            _window: &tauri::Window<R>,
         ) -> crate::Result<Option<Vec<url::Url>>> {
-            #[cfg(target_env = "ohos")]
-            {
-                use openharmony_ability_plugin_deep_link::{DeepLinkExt, window_id_for_label};
-
-                let label = window.label();
-                let window_id = window_id_for_label(label);
-                // Primary window (id 0 — including labels that never spawned
-                // a UIAbility and resolve to 0 per D9): delegate to the
-                // app-level get_current() so the primary keeps its
-                // pre-per-window semantics. Its shared `current` is refreshed
-                // by the RunEvent::Opened handler on warm re-entry (tao
-                // onNewWant → Event::Opened → lib.rs on_event), so reading
-                // only the per-window memo below would keep returning the
-                // cold-start URI forever (G16). The D9 cross-talk concern
-                // only applies to spawned windows reading the primary's link.
-                if window_id == 0 {
-                    return self.get_current();
-                }
-                // Lazy take: first call reads this instance's cold-start want.uri
-                // (stored by its onAbilityCreateWithWant with its window id).
-                let initial = if let Ok(guard) = tauri::ohos::APP.lock() {
-                    if let Some(app) = guard.as_ref() {
-                        match app.deep_link() {
-                            Ok(client) => client.take_initial_uri_for_window(window_id),
-                            Err(_) => String::new(),
-                        }
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    String::new()
-                };
-                // Debug level: the payload carries the full URI, which can
-                // embed tokens (same policy as the get_current path above).
-                tracing::debug!(
-                    "[deep-link] get_current_for_window(label={label}, id={window_id}) lazy-take returned: {initial:?}"
-                );
-                if !initial.is_empty() {
-                    if let Ok(url) = initial.parse::<url::Url>() {
-                        let urls = vec![url];
-                        self.ohos_window_current
-                            .lock()
-                            .unwrap()
-                            .insert(window_id, urls.clone());
-                        return Ok(Some(urls));
-                    } else {
-                        // Redaction policy (see the lazy-take debug above): the
-                        // URI can embed tokens, so warn stays for observability
-                        // but carries only the payload length — the full URI
-                        // was already logged at debug above.
-                        tracing::warn!(
-                            "[deep-link] failed to parse initial want uri ({} bytes)",
-                            initial.len()
-                        );
-                    }
-                }
-                // Spawned-window fallback (D9): never the shared `current` —
-                // on OHOS it only ever holds the primary's link (warm re-entry
-                // via RunEvent::Opened), so a spawned window reading it would
-                // surface the primary's URI (P3-3 cross-talk). Repeat calls
-                // for this window return its own memoized lazy-take instead.
-                // The primary (id 0) never reaches here — it returns via
-                // get_current() above.
-                return Ok(self
-                    .ohos_window_current
-                    .lock()
-                    .unwrap()
-                    .get(&window_id)
-                    .cloned());
-            }
-            #[cfg(not(target_env = "ohos"))]
-            {
-                let _ = window;
-                Ok(self.current.lock().unwrap().clone())
-            }
+            self.get_current()
         }
 
         /// Registers all schemes defined in the configuration file.
@@ -772,36 +691,6 @@ pub fn init<R: Runtime>() -> TauriPlugin<R, Option<config::Config>> {
                     .lock()
                     .unwrap()
                     .replace(urls.clone());
-            }
-
-            // OHOS (openspec multi-uiability-windows design.md D13): drop the
-            // per-window deep-link memo when its window is destroyed. A tauri
-            // plugin cannot observe the ability crate's AbilityDestroyed
-            // event, so hook the runtime's WindowEvent::Destroyed instead.
-            // The id != 0 guard matters: Float sub-windows and labels never
-            // registered resolve to 0, and removing key 0 would wipe the
-            // primary's memo (tauri labels are globally unique, so a Float
-            // label can never collide with a spawned UIAbility window's).
-            #[cfg(target_env = "ohos")]
-            if let tauri::RunEvent::WindowEvent {
-                label,
-                event: tauri::WindowEvent::Destroyed,
-                ..
-            } = _event
-            {
-                use openharmony_ability_plugin_deep_link::window_id_for_label;
-
-                let window_id = window_id_for_label(label);
-                if window_id != 0 {
-                    _app.state::<DeepLink<R>>()
-                        .ohos_window_current
-                        .lock()
-                        .unwrap()
-                        .remove(&window_id);
-                    tracing::info!(
-                        "[deep-link] per-window memo removed: label={label} window_id={window_id}"
-                    );
-                }
             }
         })
         .build()
