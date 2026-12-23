@@ -65,6 +65,6 @@ tauri = { workspace = true, features = ["wry"] }
 open = { version = "5", features = ["shellexecute-on-windows"] }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-openharmony-ability-plugin-url = { path = "../../../openharmony-ability/crates/plugin-url" }
-openharmony-ability-plugin-files = { path = "../../../openharmony-ability/crates/plugin-files" }
+openharmony-ability-plugin-url = { git = "https://github.com/Eulogizethesun/openharmony-ability", branch = "ohdev-git" }
+openharmony-ability-plugin-files = { git = "https://github.com/Eulogizethesun/openharmony-ability", branch = "ohdev-git" }
 url = { workspace = true }
