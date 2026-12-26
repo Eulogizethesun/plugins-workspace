@@ -39,7 +39,7 @@ tauri = { workspace = true, features = ["wry"] }
 arboard = { version = "3", features = ["wayland-data-control"] }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-openharmony-ability-plugin-clipboard = { git = "https://github.com/Eulogizethesun/openharmony-ability", branch = "ohdev-git" }
+openharmony-ability-plugin-clipboard = { path = "../../../openharmony-ability/crates/plugin-clipboard" }
 # read_image decodes the clipboard's encoded image representation into RGBA
 # for tauri::image::Image (openharmony-ability #145 dropped the facade's
 # pre-decoded `read_image` helper in favour of the generic record API).
